@@ -27,13 +27,25 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-if (-not (Test-Path $PackagePath)) {
+if (-not (Test-Path -LiteralPath $PackagePath -PathType Leaf)) {
     throw "Package not found: $PackagePath"
 }
 if ([string]::IsNullOrWhiteSpace($TenantId) -or
     [string]::IsNullOrWhiteSpace($ClientId) -or
     [string]::IsNullOrWhiteSpace($ClientSecret)) {
     throw "Missing ENTRA_TENANT_ID, ENTRA_CLIENT_ID, or ENTRA_CLIENT_SECRET."
+}
+
+$packageSignature = Get-AuthenticodeSignature -LiteralPath $PackagePath
+if ($packageSignature.Status -ne [System.Management.Automation.SignatureStatus]::Valid) {
+    throw "Package must have a valid Authenticode signature before Hardware Dev Center submission. Status: $($packageSignature.Status)"
+}
+$evCodeSigningPolicy = $packageSignature.SignerCertificate.Extensions |
+    Where-Object { $_.Oid.Value -eq "2.5.29.32" } |
+    Select-Object -First 1
+if (-not $evCodeSigningPolicy -or
+    $evCodeSigningPolicy.Format($false) -notmatch '(?<![\d.])2\.23\.140\.1\.3(?![\d.])') {
+    throw "Package signer certificate does not carry the EV Code Signing policy OID 2.23.140.1.3."
 }
 
 $baseUrl = "https://manage.devcenter.microsoft.com/v2.0/my/hardware"
@@ -135,7 +147,7 @@ while ((Get-Date) -lt $deadline) {
             throw "Downloaded Microsoft-signed driver package is missing or empty: $OutputZipPath"
         }
         Write-Host "Downloaded Microsoft-signed driver package to $OutputZipPath"
-        exit 0
+        return
     }
 
     if ($state -eq "failed" -or $state -eq "canceled") {

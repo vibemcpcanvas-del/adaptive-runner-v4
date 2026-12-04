@@ -68,13 +68,11 @@ jobs:
           New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
           Copy-Item "driver/x64/Release/ar_hid_filter/ar_hid_filter.sys" "$pkgDir/"
           Copy-Item "driver/x64/Release/ar_hid_filter/ar_hid_filter.inf" "$pkgDir/"
-          if (Test-Path "driver/x64/Release/ar_hid_filter/ar_hid_filter.cat") {
-            Copy-Item "driver/x64/Release/ar_hid_filter/ar_hid_filter.cat" "$pkgDir/"
+          $catalogPath = "driver/x64/Release/ar_hid_filter/ar_hid_filter.cat"
+          if (-not (Test-Path $catalogPath -PathType Leaf)) {
+            throw "Inf2Cat did not generate the required ar_hid_filter.cat."
           }
-          if (Test-Path "driver/x64/Release/ar_hid_filter.pdb") {
-            Copy-Item "driver/x64/Release/ar_hid_filter.pdb" "$pkgDir/"
-          }
-
+          Copy-Item $catalogPath "$pkgDir/"
           $ddfLines = @(
             ".OPTION EXPLICIT",
             ".Set CabinetNameTemplate=ar_hid_filter.cab",
@@ -84,8 +82,14 @@ jobs:
             ".Set Compress=on",
             ".Set DestinationDir=ar_hid_filter",
             "$pkgDir\ar_hid_filter.sys",
-            "$pkgDir\ar_hid_filter.inf"
+            "$pkgDir\ar_hid_filter.inf",
+            "$pkgDir\ar_hid_filter.cat"
           )
+          if (Test-Path "driver/x64/Release/ar_hid_filter.pdb") {
+            Copy-Item "driver/x64/Release/ar_hid_filter.pdb" "$pkgDir/"
+            $ddfLines += "$pkgDir\ar_hid_filter.pdb"
+          }
+
           $ddfLines | Out-File -Encoding ascii -FilePath "driver.ddf"
           makecab /f driver.ddf
           if ($LASTEXITCODE -ne 0) { throw "makecab failed with exit code $LASTEXITCODE" }
@@ -97,22 +101,37 @@ jobs:
           CLOUD_HSM_SIGN_CMD: ${{ secrets.CLOUD_HSM_SIGN_CMD }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:CLOUD_HSM_SIGN_CMD)) {
-            Write-Host "CLOUD_HSM_SIGN_CMD secret not set; skipping Cloud HSM EV signing."
-            exit 0
+            throw "CLOUD_HSM_SIGN_CMD secret is required for EV signing release artifacts."
+          }
+          function Assert-EvAuthenticodeValid([string]$Path) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $Path
+            if ($signature.Status -ne [System.Management.Automation.SignatureStatus]::Valid) {
+              throw "Authenticode verification failed for ${Path}: $($signature.Status)"
+            }
+            $policyExtension = $signature.SignerCertificate.Extensions |
+              Where-Object { $_.Oid.Value -eq "2.5.29.32" } |
+              Select-Object -First 1
+            if (-not $policyExtension -or $policyExtension.Format($false) -notmatch '(?<![\d.])2\.23\.140\.1\.3(?![\d.])') {
+              throw "Signer certificate for ${Path} does not carry the EV Code Signing policy OID 2.23.140.1.3."
+            }
           }
           # Example secret value for SSL.com eSigner or DigiCert smctl:
           #   smctl sign --keypair-alias=$env:DIGICERT_ALIAS --input
           & pwsh -Command "$env:CLOUD_HSM_SIGN_CMD release-artifacts/adaptive-runner-v4.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Assert-EvAuthenticodeValid "release-artifacts/adaptive-runner-v4.exe"
           & pwsh -Command "$env:CLOUD_HSM_SIGN_CMD release-artifacts/ar-filter-installer.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Assert-EvAuthenticodeValid "release-artifacts/ar-filter-installer.exe"
           if ("${{ steps.driver_build.outputs.cab_ready }}" -eq "true") {
             & pwsh -Command "$env:CLOUD_HSM_SIGN_CMD ar_drv_pkg/ar_hid_filter.sys"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Assert-EvAuthenticodeValid "ar_drv_pkg/ar_hid_filter.sys"
             makecab /f driver.ddf
             if ($LASTEXITCODE -ne 0) { throw "makecab failed after EV signing .sys with exit code $LASTEXITCODE" }
             & pwsh -Command "$env:CLOUD_HSM_SIGN_CMD release-artifacts/ar_hid_filter.cab"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Assert-EvAuthenticodeValid "release-artifacts/ar_hid_filter.cab"
           }
 
       - name: Submit EV-Signed CAB to Microsoft Hardware Dev Center API (Zero-Touch)
@@ -126,8 +145,7 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($env:ENTRA_CLIENT_ID) -or
               [string]::IsNullOrWhiteSpace($env:ENTRA_TENANT_ID) -or
               [string]::IsNullOrWhiteSpace($env:ENTRA_CLIENT_SECRET)) {
-            Write-Host "Microsoft Hardware Dev Center Entra ID secrets not set; skipping Partner Center submission."
-            exit 0
+            throw "ENTRA_TENANT_ID, ENTRA_CLIENT_ID, and ENTRA_CLIENT_SECRET are required for Microsoft attestation signing."
           }
           $fwVer = "${{ github.ref_name }}".TrimStart('v')
           $signedZip = "release-artifacts/ar_hid_filter-microsoft-signed.zip"
@@ -139,15 +157,17 @@ jobs:
           $extractDir = "release-artifacts/signed-driver"
           New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
           Expand-Archive -Path $signedZip -DestinationPath $extractDir -Force
-          $signedFiles = Get-ChildItem $extractDir -Recurse -File | Where-Object { $_.Extension -in @(".sys", ".cat", ".inf") }
-          if (-not $signedFiles) {
-            throw "No signed .sys/.cat/.inf files found in $signedZip"
+          $signedSys = Get-ChildItem $extractDir -Recurse -File -Filter "ar_hid_filter.sys" | Select-Object -First 1
+          $signedCatalog = Get-ChildItem $extractDir -Recurse -File -Filter "ar_hid_filter.cat" | Select-Object -First 1
+          $signedInf = Get-ChildItem $extractDir -Recurse -File -Filter "ar_hid_filter.inf" | Select-Object -First 1
+          if (-not $signedSys -or -not $signedCatalog -or -not $signedInf) {
+            throw "Microsoft-signed package is missing ar_hid_filter.sys, ar_hid_filter.cat, or ar_hid_filter.inf."
           }
-          foreach ($f in $signedFiles) {
+          foreach ($f in @($signedSys, $signedCatalog, $signedInf)) {
             Copy-Item $f.FullName "release-artifacts/$($f.Name)" -Force
             if ($f.Extension -in @(".sys", ".cat")) {
-              $sig = Get-AuthenticodeSignature "release-artifacts/$($f.Name)"
-              if ($sig.Status -ne "Valid") {
+              $sig = Get-AuthenticodeSignature -LiteralPath "release-artifacts/$($f.Name)"
+              if ($sig.Status -ne [System.Management.Automation.SignatureStatus]::Valid) {
                 throw "Authenticode signature verification failed for $($f.Name): $($sig.Status)"
               }
             }
