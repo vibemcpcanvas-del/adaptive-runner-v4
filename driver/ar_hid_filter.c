@@ -8,8 +8,8 @@
  *              STATUS_SHARING_VIOLATION, DISCONNECT -> STATUS_NOT_IMPLEMENTED)
  *   [IOCTL-03] Admin-only Control Device (SDDL_DEVOBJ_SYS_ALL_ADM_ALL), non-power-managed
  *              I/O queues, periodic DISPATCH_LEVEL WDFTIMER DPC ring-buffer flush for
- *              idle-state injection, PnP ref-counted PASSIVE_LEVEL WdfObjectDelete, and
- *              multi-device hotplug failover list under WDFSPINLOCK
+ *              idle-state injection, dynamic HID UnitId tracking, PnP ref-counted
+ *              PASSIVE_LEVEL WdfObjectDelete, and multi-device hotplug failover list
  *   [IOCTL-04] Inverted Call IOCTL_AR_WAIT_TRIGGER (WdfIoQueueDispatchManual + cancellation)
  *   [HVCI]     POOL_NX_OPTIN + ExInitializeDriverRuntime(DrvRtPoolNxOptIn) + static rings
  *              (Zero dynamic pool allocations; future allocations MUST use ExAllocatePool2)
@@ -42,6 +42,7 @@ typedef struct _FILTER_EXTENSION {
     WDFDEVICE                 WdfDevice;
     AR_STACK_TYPE             StackType;
     CONNECT_DATA              UpperConnectData;
+    USHORT                    LastUnitId;
     BOOLEAN                   Connected;
     struct _FILTER_EXTENSION *NextFilter;
 } FILTER_EXTENSION, *PFILTER_EXTENSION;
@@ -177,7 +178,7 @@ ArCompletePendingTriggerLocked(
 
 /*
  * [IOCTL-02] Swapped Keyboard Class Service Callback (runs at DISPATCH_LEVEL).
- * Pure pass-through when g_IsArmed == FALSE (safe coexistence with 3rd-party filters).
+ * Records active physical UnitId and acts as pure pass-through when disarmed.
  */
 static VOID
 ArKeyboardServiceCallback(
@@ -195,6 +196,11 @@ ArKeyboardServiceCallback(
         return;
     }
 
+    ULONG totalPackets = (ULONG)(InputDataEnd - InputDataStart);
+    if (totalPackets > 0) {
+        ext->LastUnitId = InputDataStart[0].UnitId;
+    }
+
     PSERVICE_CALLBACK_ROUTINE origService =
         (PSERVICE_CALLBACK_ROUTINE)ext->UpperConnectData.ClassService;
 
@@ -208,7 +214,6 @@ ArKeyboardServiceCallback(
         return;
     }
 
-    ULONG totalPackets = (ULONG)(InputDataEnd - InputDataStart);
     ULONG consumedTotal = 0;
 
     for (ULONG i = 0; i < totalPackets; ++i) {
@@ -251,7 +256,8 @@ ArKeyboardServiceCallback(
 
 /*
  * [IOCTL-02] Swapped Mouse Class Service Callback (runs at DISPATCH_LEVEL).
- * Forwards physical mouse packets cleanly to mouclass.sys.
+ * Tracks active physical mouse UnitId (important for composite USB HID mice)
+ * and forwards physical packets cleanly to mouclass.sys.
  */
 static VOID
 ArMouseServiceCallback(
@@ -267,6 +273,10 @@ ArMouseServiceCallback(
     if (!ext->Connected || ext->UpperConnectData.ClassService == NULL) {
         *InputDataConsumed = (ULONG)(InputDataEnd - InputDataStart);
         return;
+    }
+
+    if (InputDataEnd > InputDataStart) {
+        ext->LastUnitId = InputDataStart[0].UnitId;
     }
 
     PSERVICE_CALLBACK_ROUTINE origService =
@@ -518,7 +528,7 @@ ArControlEvtIoDeviceControl(
             } else {
                 KEYBOARD_INPUT_DATA *slot = &g_KbdRing[g_KbdTail];
                 RtlZeroMemory(slot, sizeof(*slot));
-                slot->UnitId = 0;
+                slot->UnitId = g_KbdFilter->LastUnitId;
                 slot->MakeCode = keyIn->MakeCode;
                 slot->Flags = keyIn->Flags;
                 g_KbdTail = nextTail;
@@ -553,7 +563,7 @@ ArControlEvtIoDeviceControl(
             } else {
                 MOUSE_INPUT_DATA *slot = &g_MouseRing[g_MouseTail];
                 RtlZeroMemory(slot, sizeof(*slot));
-                slot->UnitId = 0;
+                slot->UnitId = g_MouseFilter->LastUnitId;
                 slot->Flags = mouseIn->Flags;
                 slot->ButtonFlags = mouseIn->ButtonFlags;
                 slot->ButtonData = mouseIn->ButtonData;
@@ -625,6 +635,7 @@ ArFilterEvtInternalIoctl(
         WdfSpinLockAcquire(g_StateLock);
         ext->StackType = ArStackKeyboard;
         ext->UpperConnectData = *connectData;
+        ext->LastUnitId = 0;
         ext->Connected = TRUE;
         ArTrackFilterLocked(ext);
         g_KbdFilter = ext;
@@ -658,6 +669,7 @@ ArFilterEvtInternalIoctl(
         WdfSpinLockAcquire(g_StateLock);
         ext->StackType = ArStackMouse;
         ext->UpperConnectData = *connectData;
+        ext->LastUnitId = 0;
         ext->Connected = TRUE;
         ArTrackFilterLocked(ext);
         g_MouseFilter = ext;

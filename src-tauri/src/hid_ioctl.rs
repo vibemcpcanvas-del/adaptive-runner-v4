@@ -66,7 +66,9 @@ pub enum KernelTrigger {
 
 #[derive(Debug, Error)]
 pub enum DriverError {
-    #[error("driver control device unavailable (admin privilege or driver load required): {0}")]
+    #[error("administrator privilege required to open \\.\\ArHidFilter (SDDL_DEVOBJ_SYS_ALL_ADM_ALL): {0}")]
+    AccessDenied(String),
+    #[error("driver control device unavailable (driver load required): {0}")]
     ConnectFailed(String),
     #[error("kernel IOCTL failed (code={code:#X}, os_err={os_err})")]
     IoctlFailed { code: u32, os_err: u32 },
@@ -116,7 +118,16 @@ impl ArHidDriver {
                 None,
             )
         }
-        .map_err(|e| DriverError::ConnectFailed(e.to_string()))?;
+        .map_err(|e| {
+            use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
+            let access_denied_hr =
+                windows::core::HRESULT::from_components(1, 7, ERROR_ACCESS_DENIED.0);
+            if e.code() == access_denied_hr {
+                DriverError::AccessDenied(e.to_string())
+            } else {
+                DriverError::ConnectFailed(e.to_string())
+            }
+        })?;
 
         Ok(Self { handle })
     }

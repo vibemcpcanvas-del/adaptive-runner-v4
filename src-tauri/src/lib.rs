@@ -246,11 +246,25 @@ pub mod app {
             guard.clone()
         };
 
-        // Load primary secret strictly at the S7 -> S8 boundary inside Zeroizing<String>.
+        // Validate all referenced secrets and load primary secret strictly at S7 -> S8 inside Zeroizing<String>.
         let primary_secret = match sequence_secret_aliases(&seq) {
-            Ok(aliases) if !aliases.is_empty() => match rt.vault.read_secret(&aliases[0]) {
-                Ok(sec) => Some(sec),
-                Err(_) => {
+            Ok(aliases) if !aliases.is_empty() => {
+                let mut resolved_primary = None;
+                let mut secret_missing = false;
+                for (idx, alias) in aliases.iter().enumerate() {
+                    match rt.vault.read_secret(alias) {
+                        Ok(sec) => {
+                            if idx == 0 {
+                                resolved_primary = Some(sec);
+                            }
+                        }
+                        Err(_) => {
+                            secret_missing = true;
+                            break;
+                        }
+                    }
+                }
+                if secret_missing {
                     let mut fsm = rt.fsm.lock().expect("fsm lock poisoned");
                     if fsm
                         .apply(Event::EvCapsLockDown {
@@ -269,7 +283,8 @@ pub mod app {
                     emit_snapshot(app, &rt);
                     return;
                 }
-            },
+                resolved_primary
+            }
             Ok(_) => None,
             Err(_) => return,
         };
@@ -594,15 +609,15 @@ pub mod app {
     }
 
     pub fn run() {
-        let driver = ArHidDriver::open().ok().map(Arc::new);
+        let (driver, boot_failure_reason) = match ArHidDriver::open() {
+            Ok(drv) => (Some(Arc::new(drv)), None),
+            Err(DriverError::AccessDenied(_)) => (None, Some(AbortReason::NonAdminPrivilege)),
+            Err(_) => (None, Some(AbortReason::DriverConnectFailed)),
+        };
         let mut fsm = StateMachine::new();
         let _ = fsm.apply(Event::EvBootCheck {
             driver_ready: driver.is_some(),
-            failure_reason: if driver.is_some() {
-                None
-            } else {
-                Some(AbortReason::DriverConnectFailed)
-            },
+            failure_reason: boot_failure_reason,
         });
 
         let guard = AuthorityGuard::new();
