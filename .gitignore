@@ -26,6 +26,12 @@ fuzz/artifacts/
 node_modules/
 dist/
 src-tauri/gen/
+driver/packages/
+driver/x64/
+driver/ar_hid_filter/
+driver.ddf
+ar_drv_pkg/
+release-artifacts/
 .DS_Store
 Thumbs.db
 *.swp

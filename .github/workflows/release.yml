@@ -31,6 +31,9 @@ jobs:
           cargo build --manifest-path src-tauri/Cargo.toml --release
           cargo build --manifest-path src-tauri/Cargo.toml --release --bin ar-filter-installer
 
+      - name: Setup NuGet CLI for WDK
+        uses: NuGet/setup-nuget@fd55a6f3b34392fa83fde1454582407d8c714123 # v4.0
+
       - name: Build KMDF Driver & Pack Attestation CAB
         id: driver_build
         shell: pwsh
@@ -41,57 +44,87 @@ jobs:
           Copy-Item "src-tauri/target/release/ar-filter-installer.exe" "$outDir/"
 
           $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
-            -latest -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\MSBuild.exe | Select-Object -First 1
-          $wdkHeader = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Include\*\km\ntddk.h" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($msbuild -and $wdkHeader) {
-            & $msbuild driver/ar_hid_filter.vcxproj /p:Configuration=Release /p:Platform=x64 /m
-            $pkgDir = "ar_drv_pkg"
-            New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
-            Copy-Item "driver/x64/Release/ar_hid_filter/ar_hid_filter.sys" "$pkgDir/"
-            Copy-Item "driver/x64/Release/ar_hid_filter/ar_hid_filter.inf" "$pkgDir/"
-            if (Test-Path "driver/x64/Release/ar_hid_filter.pdb") {
-              Copy-Item "driver/x64/Release/ar_hid_filter.pdb" "$pkgDir/"
-            }
-
-            @"
-          .OPTION EXPLICIT
-          .Set CabinetNameTemplate=ar_hid_filter.cab
-          .Set DiskDirectoryTemplate=$outDir
-          .Set CompressionType=MSZIP
-          .Set Cabinet=on
-          .Set Compress=on
-          .Set DestinationDir=ar_hid_filter
-          $pkgDir\ar_hid_filter.sys
-          $pkgDir\ar_hid_filter.inf
-          "@ | Out-File -Encoding ascii -FilePath "driver.ddf"
-            makecab /f driver.ddf
-            "cab_ready=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          } else {
-            "cab_ready=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            -latest -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\amd64\MSBuild.exe | Select-Object -First 1
+          if (-not $msbuild) {
+            $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
+              -latest -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\MSBuild.exe | Select-Object -First 1
+          }
+          if (-not $msbuild) {
+            throw "MSBuild.exe not found on runner."
           }
 
+          $wdkHeader = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Include\*\km\ntddk.h" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $wdkHeader) {
+            $msVer = (& $msbuild -version -nologo | Select-Object -Last 1).Trim()
+            $wdkPkgVer = if ($msVer -match '^18\.') { "10.0.28000.3231" } else { "10.0.26100.6584" }
+            nuget install Microsoft.Windows.WDK.x64 -Version $wdkPkgVer -ExcludeVersion -OutputDirectory driver/packages -NonInteractive
+            if ($LASTEXITCODE -ne 0) { throw "Failed to restore Microsoft.Windows.WDK.x64 $wdkPkgVer" }
+          }
+
+          & $msbuild driver/ar_hid_filter.vcxproj /p:Configuration=Release /p:Platform=x64 /p:SignMode=Off /m
+          if ($LASTEXITCODE -ne 0) { throw "KMDF driver MSBuild failed with exit code $LASTEXITCODE" }
+
+          $pkgDir = "ar_drv_pkg"
+          New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
+          Copy-Item "driver/x64/Release/ar_hid_filter/ar_hid_filter.sys" "$pkgDir/"
+          Copy-Item "driver/x64/Release/ar_hid_filter/ar_hid_filter.inf" "$pkgDir/"
+          if (Test-Path "driver/x64/Release/ar_hid_filter/ar_hid_filter.cat") {
+            Copy-Item "driver/x64/Release/ar_hid_filter/ar_hid_filter.cat" "$pkgDir/"
+          }
+          if (Test-Path "driver/x64/Release/ar_hid_filter.pdb") {
+            Copy-Item "driver/x64/Release/ar_hid_filter.pdb" "$pkgDir/"
+          }
+
+          $ddfLines = @(
+            ".OPTION EXPLICIT",
+            ".Set CabinetNameTemplate=ar_hid_filter.cab",
+            ".Set DiskDirectoryTemplate=$outDir",
+            ".Set CompressionType=MSZIP",
+            ".Set Cabinet=on",
+            ".Set Compress=on",
+            ".Set DestinationDir=ar_hid_filter",
+            "$pkgDir\ar_hid_filter.sys",
+            "$pkgDir\ar_hid_filter.inf"
+          )
+          $ddfLines | Out-File -Encoding ascii -FilePath "driver.ddf"
+          makecab /f driver.ddf
+          if ($LASTEXITCODE -ne 0) { throw "makecab failed with exit code $LASTEXITCODE" }
+          "cab_ready=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
       - name: Cloud HSM EV Code Signing (SSL.com eSigner / DigiCert KeyLocker)
-        if: env.CLOUD_HSM_SIGN_CMD != ''
         shell: pwsh
         env:
           CLOUD_HSM_SIGN_CMD: ${{ secrets.CLOUD_HSM_SIGN_CMD }}
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:CLOUD_HSM_SIGN_CMD)) {
+            Write-Host "CLOUD_HSM_SIGN_CMD secret not set; skipping Cloud HSM EV signing."
+            exit 0
+          }
           # Example secret value for SSL.com eSigner or DigiCert smctl:
           #   smctl sign --keypair-alias=$env:DIGICERT_ALIAS --input
           & pwsh -Command "$env:CLOUD_HSM_SIGN_CMD release-artifacts/adaptive-runner-v4.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & pwsh -Command "$env:CLOUD_HSM_SIGN_CMD release-artifacts/ar-filter-installer.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ("${{ steps.driver_build.outputs.cab_ready }}" -eq "true") {
             & pwsh -Command "$env:CLOUD_HSM_SIGN_CMD release-artifacts/ar_hid_filter.cab"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
       - name: Submit EV-Signed CAB to Microsoft Hardware Dev Center API (Zero-Touch)
-        if: steps.driver_build.outputs.cab_ready == 'true' && env.ENTRA_CLIENT_ID != ''
+        if: steps.driver_build.outputs.cab_ready == 'true'
         shell: pwsh
         env:
           ENTRA_TENANT_ID: ${{ secrets.ENTRA_TENANT_ID }}
           ENTRA_CLIENT_ID: ${{ secrets.ENTRA_CLIENT_ID }}
           ENTRA_CLIENT_SECRET: ${{ secrets.ENTRA_CLIENT_SECRET }}
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:ENTRA_CLIENT_ID) -or
+              [string]::IsNullOrWhiteSpace($env:ENTRA_TENANT_ID) -or
+              [string]::IsNullOrWhiteSpace($env:ENTRA_CLIENT_SECRET)) {
+            Write-Host "Microsoft Hardware Dev Center Entra ID secrets not set; skipping Partner Center submission."
+            exit 0
+          }
           ./scripts/submit-hardware-signing.ps1 `
             -PackagePath "release-artifacts/ar_hid_filter.cab" `
             -ProductName "adaptive-runner-v4-${{ github.ref_name }}" `

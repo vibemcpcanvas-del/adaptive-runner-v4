@@ -1,5 +1,5 @@
 /*
- * adaptive-runner-v4 — Windows KMDF Upper Filter Driver (ar_hid_filter.sys)
+ * adaptive-runner-v4 -- Windows KMDF Upper Filter Driver (ar_hid_filter.sys)
  *
  * Hardened against technical review:
  *   [IOCTL-01] Upper filter on Keyboard (kbdclass.sys) and Mouse (mouclass.sys) stacks
@@ -53,10 +53,10 @@ static volatile BOOLEAN  g_CapsDebounce = FALSE;
 
 DRIVER_INITIALIZE DriverEntry;
 EVT_WDF_DRIVER_DEVICE_ADD ArEvtDeviceAdd;
-EVT_WDF_IO_QUEUE_IO_INTERNAL_DEVICE_CONTROL ArFilterEvtInternalIoctl;
-EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL ArControlEvtIoDeviceControl;
-EVT_WDF_IO_QUEUE_IO_CANCELED_ON_QUEUE ArTriggerEvtCanceledOnQueue;
-EVT_WDF_OBJECT_CONTEXT_CLEANUP ArFilterEvtCleanup;
+static EVT_WDF_IO_QUEUE_IO_INTERNAL_DEVICE_CONTROL ArFilterEvtInternalIoctl;
+static EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL ArControlEvtIoDeviceControl;
+static EVT_WDF_IO_QUEUE_IO_CANCELED_ON_QUEUE ArTriggerEvtCanceledOnQueue;
+static EVT_WDF_OBJECT_CONTEXT_CLEANUP ArFilterEvtCleanup;
 
 static VOID
 ArTrackFilterLocked(

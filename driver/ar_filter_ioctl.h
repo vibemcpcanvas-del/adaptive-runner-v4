@@ -1,5 +1,5 @@
 /*
- * adaptive-runner-v4 — Shared KMDF / User-Mode IOCTL Contract ([IOCTL-04])
+ * adaptive-runner-v4 -- Shared KMDF / User-Mode IOCTL Contract ([IOCTL-04])
  * Control device: \\Device\\ArHidFilter  (user-mode: \\.\ArHidFilter)
  */
 

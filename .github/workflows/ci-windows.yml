@@ -30,21 +30,49 @@ jobs:
           cargo build --manifest-path src-tauri/Cargo.toml --release
           cargo build --manifest-path src-tauri/Cargo.toml --release --bin ar-filter-installer
 
-      - name: Build KMDF driver (ar_hid_filter.sys) when WDK is present
+      - name: Setup NuGet CLI for WDK
+        uses: NuGet/setup-nuget@fd55a6f3b34392fa83fde1454582407d8c714123 # v4.0
+
+      - name: Build KMDF driver (ar_hid_filter.sys) via WDK NuGet
         shell: pwsh
         run: |
+          $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
+            -latest -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\amd64\MSBuild.exe | Select-Object -First 1
+          if (-not $msbuild) {
+            $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
+              -latest -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\MSBuild.exe | Select-Object -First 1
+          }
+          if (-not $msbuild) {
+            throw "MSBuild.exe not found on runner."
+          }
+
           $wdkRoot = "C:\Program Files (x86)\Windows Kits\10"
           $wdkHeader = Get-ChildItem "$wdkRoot\Include\*\km\ntddk.h" -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $wdkHeader) {
-            Write-Host "WDK not pre-installed on runner; install WDK NuGet or self-hosted WDK runner for kernel build."
-            exit 0
+            $msVer = (& $msbuild -version -nologo | Select-Object -Last 1).Trim()
+            $wdkPkgVer = if ($msVer -match '^18\.') { "10.0.28000.3231" } else { "10.0.26100.6584" }
+            nuget install Microsoft.Windows.WDK.x64 -Version $wdkPkgVer -ExcludeVersion -OutputDirectory driver/packages -NonInteractive
+            if ($LASTEXITCODE -ne 0) { throw "Failed to restore Microsoft.Windows.WDK.x64 $wdkPkgVer" }
           }
-          $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
-            -latest -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\MSBuild.exe | Select-Object -First 1
-          if ($msbuild) {
-            & $msbuild driver/ar_hid_filter.vcxproj /p:Configuration=Release /p:Platform=x64 /m
-            $infVerif = Get-ChildItem "$wdkRoot\Tools" -Recurse -Filter "infverif.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($infVerif) {
-              & $infVerif.FullName /v /u driver/x64/Release/ar_hid_filter/ar_hid_filter.inf
+
+          & $msbuild driver/ar_hid_filter.vcxproj /p:Configuration=Release /p:Platform=x64 /p:SignMode=Off /m
+          if ($LASTEXITCODE -ne 0) { throw "KMDF driver MSBuild failed with exit code $LASTEXITCODE" }
+
+          foreach ($artifact in @(
+            "driver/x64/Release/ar_hid_filter/ar_hid_filter.sys",
+            "driver/x64/Release/ar_hid_filter/ar_hid_filter.inf",
+            "driver/x64/Release/ar_hid_filter/ar_hid_filter.cat"
+          )) {
+            if (-not (Test-Path $artifact)) {
+              throw "Expected KMDF driver artifact missing: $artifact"
             }
           }
+
+          $infVerif = Get-ChildItem "driver/packages/Microsoft.Windows.WDK.x64/c/tools", "$wdkRoot\Tools" `
+            -Recurse -Filter "infverif.exe" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -like "*\x64\*" } | Select-Object -First 1
+          if (-not $infVerif) {
+            throw "infverif.exe not found in WDK packages or Windows Kits."
+          }
+          & $infVerif.FullName /v /u driver/x64/Release/ar_hid_filter/ar_hid_filter.inf
+          if ($LASTEXITCODE -ne 0) { throw "infverif.exe failed with exit code $LASTEXITCODE" }
