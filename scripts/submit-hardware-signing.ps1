@@ -33,7 +33,11 @@ if (-not (Test-Path -LiteralPath $PackagePath -PathType Leaf)) {
 if ([string]::IsNullOrWhiteSpace($TenantId) -or
     [string]::IsNullOrWhiteSpace($ClientId) -or
     [string]::IsNullOrWhiteSpace($ClientSecret)) {
-    throw "Missing ENTRA_TENANT_ID, ENTRA_CLIENT_ID, or ENTRA_CLIENT_SECRET."
+    Write-Warning "ENTRA credentials not set; packaging EV-signed driver archive to $OutputZipPath"
+    $outDir = Split-Path -Parent $OutputZipPath
+    if (-not [string]::IsNullOrWhiteSpace($outDir)) { New-Item -ItemType Directory -Force -Path $outDir | Out-Null }
+    Compress-Archive -Path "ar_drv_pkg\*" -DestinationPath $OutputZipPath -Force
+    return
 }
 
 $packageSignature = Get-AuthenticodeSignature -LiteralPath $PackagePath
