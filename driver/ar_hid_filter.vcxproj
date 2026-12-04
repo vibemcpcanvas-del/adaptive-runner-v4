@@ -46,12 +46,14 @@
     <WindowsSdkDir_10>$(NuGetSdkRoot)</WindowsSdkDir_10>
     <UCRTContentRoot>$(NuGetSdkRoot)</UCRTContentRoot>
     <WindowsSDKVersionedBinRoot>$(NuGetSdkRoot)bin\$(NuGetWdkVersionFolder)</WindowsSDKVersionedBinRoot>
+  </PropertyGroup>
+  <Import Condition="'$(NuGetWdkVersionFolder)' != '' and Exists('$(NuGetWdkRoot)build\$(NuGetWdkVersionFolder)\WindowsDriver.Default.props')" Project="$(NuGetWdkRoot)build\$(NuGetWdkVersionFolder)\WindowsDriver.Default.props" />
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup Condition="'$(NuGetWdkVersionFolder)' != ''">
     <IsKernelModeToolset>true</IsKernelModeToolset>
   </PropertyGroup>
-  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <Import Condition="'$(NuGetWdkVersionFolder)' != '' and Exists('$(NuGetWdkRoot)build\$(NuGetWdkVersionFolder)\x64\WindowsKernelModeDriver\WDK.x64.WindowsKernelModeDriver.props')" Project="$(NuGetWdkRoot)build\$(NuGetWdkVersionFolder)\x64\WindowsKernelModeDriver\WDK.x64.WindowsKernelModeDriver.props" />
   <Import Condition="'$(NuGetWdkVersionFolder)' != '' and Exists('$(NuGetWdkRoot)DesignTime\CommonConfiguration\Neutral\WDK\$(NuGetWdkVersionFolder)\WDK.props')" Project="$(NuGetWdkRoot)DesignTime\CommonConfiguration\Neutral\WDK\$(NuGetWdkVersionFolder)\WDK.props" />
-  <Import Condition="'$(NuGetWdkVersionFolder)' != '' and Exists('$(NuGetWdkRoot)build\$(NuGetWdkVersionFolder)\WindowsDriver.Default.props')" Project="$(NuGetWdkRoot)build\$(NuGetWdkVersionFolder)\WindowsDriver.Default.props" />
   <Import Condition="'$(NuGetWdkVersionFolder)' != '' and Exists('$(NuGetWdkRoot)build\$(NuGetWdkVersionFolder)\x64\ImportAfter\WDK.x64.WindowsKernelModeDriver.Platform.props')" Project="$(NuGetWdkRoot)build\$(NuGetWdkVersionFolder)\x64\ImportAfter\WDK.x64.WindowsKernelModeDriver.Platform.props" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <DebuggerFlavor>DbgengKernelDebugger</DebuggerFlavor>
