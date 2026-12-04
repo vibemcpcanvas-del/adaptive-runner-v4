@@ -34,7 +34,8 @@ jobs:
         shell: pwsh
         run: |
           $wdkRoot = "C:\Program Files (x86)\Windows Kits\10"
-          if (-not (Test-Path "$wdkRoot\Include")) {
+          $wdkHeader = Get-ChildItem "$wdkRoot\Include\*\km\ntddk.h" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $wdkHeader) {
             Write-Host "WDK not pre-installed on runner; install WDK NuGet or self-hosted WDK runner for kernel build."
             exit 0
           }

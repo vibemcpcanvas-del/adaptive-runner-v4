@@ -42,7 +42,8 @@ jobs:
 
           $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
             -latest -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\MSBuild.exe | Select-Object -First 1
-          if ($msbuild -and (Test-Path "C:\Program Files (x86)\Windows Kits\10\Include")) {
+          $wdkHeader = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Include\*\km\ntddk.h" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($msbuild -and $wdkHeader) {
             & $msbuild driver/ar_hid_filter.vcxproj /p:Configuration=Release /p:Platform=x64 /m
             $pkgDir = "ar_drv_pkg"
             New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
