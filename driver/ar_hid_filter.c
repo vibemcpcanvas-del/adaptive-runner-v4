@@ -2,18 +2,22 @@
  * adaptive-runner-v4 -- Windows KMDF Upper Filter Driver (ar_hid_filter.sys)
  *
  * Hardened against technical review:
- *   [IOCTL-01] Upper filter on Keyboard (kbdclass.sys) and Mouse (mouclass.sys) stacks
- *   [IOCTL-02] kbfiltr callback swap on IOCTL_INTERNAL_KEYBOARD_CONNECT (single-connect
- *              guard returning STATUS_SHARING_VIOLATION, DISCONNECT -> STATUS_NOT_IMPLEMENTED)
+ *   [IOCTL-01] Upper filter on both Keyboard (kbdclass.sys) and Mouse (mouclass.sys) stacks
+ *   [IOCTL-02] Service callback swap on IOCTL_INTERNAL_KEYBOARD_CONNECT and
+ *              IOCTL_INTERNAL_MOUSE_CONNECT (single-connect guard returning
+ *              STATUS_SHARING_VIOLATION, DISCONNECT -> STATUS_NOT_IMPLEMENTED)
  *   [IOCTL-03] Admin-only Control Device (SDDL_DEVOBJ_SYS_ALL_ADM_ALL), non-power-managed
- *              I/O queues, PnP ref-counted PASSIVE_LEVEL WdfObjectDelete, and multi-device
- *              hotplug failover list under WDFSPINLOCK
+ *              I/O queues, periodic DISPATCH_LEVEL WDFTIMER DPC ring-buffer flush for
+ *              idle-state injection, PnP ref-counted PASSIVE_LEVEL WdfObjectDelete, and
+ *              multi-device hotplug failover list under WDFSPINLOCK
  *   [IOCTL-04] Inverted Call IOCTL_AR_WAIT_TRIGGER (WdfIoQueueDispatchManual + cancellation)
- *   [HVCI]     POOL_NX_OPTIN + ExInitializeDriverRuntime(DrvRtPoolNxOptIn)
- *              (Any future dynamic pool allocations MUST use ExAllocatePool2 + POOL_FLAG_NON_PAGED)
+ *   [HVCI]     POOL_NX_OPTIN + ExInitializeDriverRuntime(DrvRtPoolNxOptIn) + static rings
+ *              (Zero dynamic pool allocations; future allocations MUST use ExAllocatePool2)
  */
 
+#ifndef POOL_NX_OPTIN
 #define POOL_NX_OPTIN 1
+#endif
 
 #include <ntddk.h>
 #include <wdf.h>
@@ -23,6 +27,10 @@
 #include <wdmsec.h>
 
 #include "ar_filter_ioctl.h"
+
+#define AR_RING_CAPACITY    256U
+#define AR_FLUSH_BATCH_SIZE 16U
+#define AR_FLUSH_PERIOD_MS  1UL
 
 typedef enum _AR_STACK_TYPE {
     ArStackUnknown = 0,
@@ -41,22 +49,44 @@ typedef struct _FILTER_EXTENSION {
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(FILTER_EXTENSION, ArGetFilterExt)
 
 /* Global control state synchronized under g_StateLock (DISPATCH_LEVEL WDFSPINLOCK). */
-static WDFDEVICE         g_ControlDevice = NULL;
-static WDFQUEUE          g_TriggerQueue = NULL;
-static WDFSPINLOCK       g_StateLock = NULL;
-static PFILTER_EXTENSION g_FilterListHead = NULL;
-static PFILTER_EXTENSION g_KbdFilter = NULL;
-static PFILTER_EXTENSION g_MouseFilter = NULL;
-static LONG              g_PnpDeviceCount = 0;
-static volatile BOOLEAN  g_IsArmed = FALSE;
-static volatile BOOLEAN  g_CapsDebounce = FALSE;
+static WDFDEVICE           g_ControlDevice = NULL;
+static WDFQUEUE            g_TriggerQueue = NULL;
+static WDFTIMER            g_FlushTimer = NULL;
+static WDFSPINLOCK         g_StateLock = NULL;
+static PFILTER_EXTENSION   g_FilterListHead = NULL;
+static PFILTER_EXTENSION   g_KbdFilter = NULL;
+static PFILTER_EXTENSION   g_MouseFilter = NULL;
+static LONG                g_PnpDeviceCount = 0;
+static volatile BOOLEAN    g_IsArmed = FALSE;
+static volatile BOOLEAN    g_CapsDebounce = FALSE;
+
+/* Static ring buffers drained at DISPATCH_LEVEL by ArFlushEvtTimer DPC. */
+static KEYBOARD_INPUT_DATA g_KbdRing[AR_RING_CAPACITY];
+static ULONG               g_KbdHead = 0;
+static ULONG               g_KbdTail = 0;
+
+static MOUSE_INPUT_DATA    g_MouseRing[AR_RING_CAPACITY];
+static ULONG               g_MouseHead = 0;
+static ULONG               g_MouseTail = 0;
 
 DRIVER_INITIALIZE DriverEntry;
 EVT_WDF_DRIVER_DEVICE_ADD ArEvtDeviceAdd;
 static EVT_WDF_IO_QUEUE_IO_INTERNAL_DEVICE_CONTROL ArFilterEvtInternalIoctl;
 static EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL ArControlEvtIoDeviceControl;
 static EVT_WDF_IO_QUEUE_IO_CANCELED_ON_QUEUE ArTriggerEvtCanceledOnQueue;
+static EVT_WDF_TIMER ArFlushEvtTimer;
 static EVT_WDF_OBJECT_CONTEXT_CLEANUP ArFilterEvtCleanup;
+
+static VOID
+ArPurgeRingsLocked(
+    VOID
+)
+{
+    g_KbdHead = 0;
+    g_KbdTail = 0;
+    g_MouseHead = 0;
+    g_MouseTail = 0;
+}
 
 static VOID
 ArTrackFilterLocked(
@@ -219,6 +249,110 @@ ArKeyboardServiceCallback(
     *InputDataConsumed = consumedTotal;
 }
 
+/*
+ * [IOCTL-02] Swapped Mouse Class Service Callback (runs at DISPATCH_LEVEL).
+ * Forwards physical mouse packets cleanly to mouclass.sys.
+ */
+static VOID
+ArMouseServiceCallback(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PMOUSE_INPUT_DATA InputDataStart,
+    _In_ PMOUSE_INPUT_DATA InputDataEnd,
+    _Inout_ PULONG InputDataConsumed
+)
+{
+    WDFDEVICE wdfDevice = WdfWdmDeviceGetWdfDeviceHandle(DeviceObject);
+    PFILTER_EXTENSION ext = ArGetFilterExt(wdfDevice);
+
+    if (!ext->Connected || ext->UpperConnectData.ClassService == NULL) {
+        *InputDataConsumed = (ULONG)(InputDataEnd - InputDataStart);
+        return;
+    }
+
+    PSERVICE_CALLBACK_ROUTINE origService =
+        (PSERVICE_CALLBACK_ROUTINE)ext->UpperConnectData.ClassService;
+
+    origService(
+        ext->UpperConnectData.ClassDeviceObject,
+        InputDataStart,
+        InputDataEnd,
+        InputDataConsumed
+    );
+}
+
+/*
+ * [IOCTL-03] Periodic DISPATCH_LEVEL Timer DPC.
+ * Drains queued keyboard and mouse packets into kbdclass.sys / mouclass.sys
+ * even when physical HID hardware is completely idle.
+ */
+static VOID
+ArFlushEvtTimer(
+    _In_ WDFTIMER Timer
+)
+{
+    UNREFERENCED_PARAMETER(Timer);
+
+    if (g_StateLock == NULL) {
+        return;
+    }
+
+    KEYBOARD_INPUT_DATA kbdBatch[AR_FLUSH_BATCH_SIZE];
+    MOUSE_INPUT_DATA mouseBatch[AR_FLUSH_BATCH_SIZE];
+    ULONG kbdCount = 0;
+    ULONG mouseCount = 0;
+    PSERVICE_CALLBACK_ROUTINE kbdService = NULL;
+    PDEVICE_OBJECT kbdClassDevObj = NULL;
+    PSERVICE_CALLBACK_ROUTINE mouseService = NULL;
+    PDEVICE_OBJECT mouseClassDevObj = NULL;
+
+    WdfSpinLockAcquire(g_StateLock);
+
+    if (!g_IsArmed) {
+        ArPurgeRingsLocked();
+        WdfSpinLockRelease(g_StateLock);
+        return;
+    }
+
+    while (kbdCount < AR_FLUSH_BATCH_SIZE && g_KbdHead != g_KbdTail) {
+        kbdBatch[kbdCount++] = g_KbdRing[g_KbdHead];
+        g_KbdHead = (g_KbdHead + 1U) % AR_RING_CAPACITY;
+    }
+
+    while (mouseCount < AR_FLUSH_BATCH_SIZE && g_MouseHead != g_MouseTail) {
+        mouseBatch[mouseCount++] = g_MouseRing[g_MouseHead];
+        g_MouseHead = (g_MouseHead + 1U) % AR_RING_CAPACITY;
+    }
+
+    if (kbdCount > 0 &&
+        g_KbdFilter != NULL &&
+        g_KbdFilter->Connected &&
+        g_KbdFilter->UpperConnectData.ClassService != NULL) {
+        kbdService = (PSERVICE_CALLBACK_ROUTINE)g_KbdFilter->UpperConnectData.ClassService;
+        kbdClassDevObj = g_KbdFilter->UpperConnectData.ClassDeviceObject;
+    }
+
+    if (mouseCount > 0 &&
+        g_MouseFilter != NULL &&
+        g_MouseFilter->Connected &&
+        g_MouseFilter->UpperConnectData.ClassService != NULL) {
+        mouseService = (PSERVICE_CALLBACK_ROUTINE)g_MouseFilter->UpperConnectData.ClassService;
+        mouseClassDevObj = g_MouseFilter->UpperConnectData.ClassDeviceObject;
+    }
+
+    WdfSpinLockRelease(g_StateLock);
+
+    /* ArFlushEvtTimer runs at WdfExecutionLevelDispatch (DISPATCH_LEVEL). */
+    if (kbdCount > 0 && kbdService != NULL) {
+        ULONG kbdConsumed = 0;
+        kbdService(kbdClassDevObj, kbdBatch, kbdBatch + kbdCount, &kbdConsumed);
+    }
+
+    if (mouseCount > 0 && mouseService != NULL) {
+        ULONG mouseConsumed = 0;
+        mouseService(mouseClassDevObj, mouseBatch, mouseBatch + mouseCount, &mouseConsumed);
+    }
+}
+
 static VOID
 ArTriggerEvtCanceledOnQueue(
     _In_ WDFQUEUE Queue,
@@ -238,6 +372,8 @@ ArCreateControlDevice(
     PWDFDEVICE_INIT devInit = NULL;
     WDF_IO_QUEUE_CONFIG ioQueueConfig;
     WDF_IO_QUEUE_CONFIG triggerQueueConfig;
+    WDF_TIMER_CONFIG timerConfig;
+    WDF_OBJECT_ATTRIBUTES timerAttrs;
     UNICODE_STRING devName;
     UNICODE_STRING symLink;
 
@@ -304,7 +440,21 @@ ArCreateControlDevice(
         return status;
     }
 
+    WDF_TIMER_CONFIG_INIT_PERIODIC(&timerConfig, ArFlushEvtTimer, AR_FLUSH_PERIOD_MS);
+    WDF_OBJECT_ATTRIBUTES_INIT(&timerAttrs);
+    timerAttrs.ParentObject = g_ControlDevice;
+    timerAttrs.ExecutionLevel = WdfExecutionLevelDispatch;
+
+    status = WdfTimerCreate(&timerConfig, &timerAttrs, &g_FlushTimer);
+    if (!NT_SUCCESS(status)) {
+        WdfObjectDelete(g_ControlDevice);
+        g_ControlDevice = NULL;
+        g_TriggerQueue = NULL;
+        return status;
+    }
+
     WdfControlFinishInitializing(g_ControlDevice);
+    WdfTimerStart(g_FlushTimer, WDF_REL_TIMEOUT_IN_MS(AR_FLUSH_PERIOD_MS));
     return STATUS_SUCCESS;
 }
 
@@ -337,6 +487,7 @@ ArControlEvtIoDeviceControl(
         g_IsArmed = (*armedIn != FALSE);
         if (!g_IsArmed) {
             g_CapsDebounce = FALSE;
+            ArPurgeRingsLocked();
         }
         WdfSpinLockRelease(g_StateLock);
         status = STATUS_SUCCESS;
@@ -354,28 +505,25 @@ ArControlEvtIoDeviceControl(
             break;
         }
 
-        KEYBOARD_INPUT_DATA kbdData;
-        RtlZeroMemory(&kbdData, sizeof(kbdData));
-        kbdData.UnitId = 0;
-        kbdData.MakeCode = keyIn->MakeCode;
-        kbdData.Flags = keyIn->Flags;
-
         WdfSpinLockAcquire(g_StateLock);
-        if (g_KbdFilter != NULL &&
-            g_KbdFilter->Connected &&
-            g_KbdFilter->UpperConnectData.ClassService != NULL) {
-            ULONG consumed = 0;
-            PSERVICE_CALLBACK_ROUTINE origService =
-                (PSERVICE_CALLBACK_ROUTINE)g_KbdFilter->UpperConnectData.ClassService;
-            origService(
-                g_KbdFilter->UpperConnectData.ClassDeviceObject,
-                &kbdData,
-                &kbdData + 1,
-                &consumed
-            );
-            status = (consumed == 1) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
-        } else {
+        if (!g_IsArmed ||
+            g_KbdFilter == NULL ||
+            !g_KbdFilter->Connected ||
+            g_KbdFilter->UpperConnectData.ClassService == NULL) {
             status = STATUS_DEVICE_NOT_READY;
+        } else {
+            ULONG nextTail = (g_KbdTail + 1U) % AR_RING_CAPACITY;
+            if (nextTail == g_KbdHead) {
+                status = STATUS_INSUFFICIENT_RESOURCES;
+            } else {
+                KEYBOARD_INPUT_DATA *slot = &g_KbdRing[g_KbdTail];
+                RtlZeroMemory(slot, sizeof(*slot));
+                slot->UnitId = 0;
+                slot->MakeCode = keyIn->MakeCode;
+                slot->Flags = keyIn->Flags;
+                g_KbdTail = nextTail;
+                status = STATUS_SUCCESS;
+            }
         }
         WdfSpinLockRelease(g_StateLock);
         break;
@@ -392,31 +540,28 @@ ArControlEvtIoDeviceControl(
             break;
         }
 
-        MOUSE_INPUT_DATA mouData;
-        RtlZeroMemory(&mouData, sizeof(mouData));
-        mouData.UnitId = 0;
-        mouData.Flags = mouseIn->Flags;
-        mouData.ButtonFlags = mouseIn->ButtonFlags;
-        mouData.ButtonData = mouseIn->ButtonData;
-        mouData.LastX = mouseIn->LastX;
-        mouData.LastY = mouseIn->LastY;
-
         WdfSpinLockAcquire(g_StateLock);
-        if (g_MouseFilter != NULL &&
-            g_MouseFilter->Connected &&
-            g_MouseFilter->UpperConnectData.ClassService != NULL) {
-            ULONG consumed = 0;
-            PSERVICE_CALLBACK_ROUTINE origService =
-                (PSERVICE_CALLBACK_ROUTINE)g_MouseFilter->UpperConnectData.ClassService;
-            origService(
-                g_MouseFilter->UpperConnectData.ClassDeviceObject,
-                &mouData,
-                &mouData + 1,
-                &consumed
-            );
-            status = (consumed == 1) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
-        } else {
+        if (!g_IsArmed ||
+            g_MouseFilter == NULL ||
+            !g_MouseFilter->Connected ||
+            g_MouseFilter->UpperConnectData.ClassService == NULL) {
             status = STATUS_DEVICE_NOT_READY;
+        } else {
+            ULONG nextTail = (g_MouseTail + 1U) % AR_RING_CAPACITY;
+            if (nextTail == g_MouseHead) {
+                status = STATUS_INSUFFICIENT_RESOURCES;
+            } else {
+                MOUSE_INPUT_DATA *slot = &g_MouseRing[g_MouseTail];
+                RtlZeroMemory(slot, sizeof(*slot));
+                slot->UnitId = 0;
+                slot->Flags = mouseIn->Flags;
+                slot->ButtonFlags = mouseIn->ButtonFlags;
+                slot->ButtonData = mouseIn->ButtonData;
+                slot->LastX = mouseIn->LastX;
+                slot->LastY = mouseIn->LastY;
+                g_MouseTail = nextTail;
+                status = STATUS_SUCCESS;
+            }
         }
         WdfSpinLockRelease(g_StateLock);
         break;
@@ -517,6 +662,9 @@ ArFilterEvtInternalIoctl(
         ArTrackFilterLocked(ext);
         g_MouseFilter = ext;
         WdfSpinLockRelease(g_StateLock);
+
+        connectData->ClassDeviceObject = WdfDeviceWdmGetDeviceObject(device);
+        connectData->ClassService = (PVOID)ArMouseServiceCallback;
     }
 
     WDF_REQUEST_SEND_OPTIONS options;
@@ -535,6 +683,7 @@ ArFilterEvtCleanup(
 {
     PFILTER_EXTENSION ext = ArGetFilterExt((WDFDEVICE)Object);
     WDFDEVICE controlToDelete = NULL;
+    WDFTIMER timerToStop = NULL;
 
     if (g_StateLock != NULL) {
         WdfSpinLockAcquire(g_StateLock);
@@ -545,12 +694,18 @@ ArFilterEvtCleanup(
     if (InterlockedDecrement(&g_PnpDeviceCount) == 0) {
         WdfSpinLockAcquire(g_StateLock);
         controlToDelete = g_ControlDevice;
+        timerToStop = g_FlushTimer;
         g_ControlDevice = NULL;
         g_TriggerQueue = NULL;
+        g_FlushTimer = NULL;
         g_IsArmed = FALSE;
         g_CapsDebounce = FALSE;
+        ArPurgeRingsLocked();
         WdfSpinLockRelease(g_StateLock);
 
+        if (timerToStop != NULL) {
+            WdfTimerStop(timerToStop, FALSE);
+        }
         if (controlToDelete != NULL && KeGetCurrentIrql() == PASSIVE_LEVEL) {
             WdfObjectDelete(controlToDelete);
         }
