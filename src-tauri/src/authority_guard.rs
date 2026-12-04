@@ -40,6 +40,7 @@ impl ForegroundWindowProbe for Win32ForegroundProbe {
 
 /// Authority guard enforcing that `S8` only runs while the locked `HWND` is foreground
 /// and no emergency abort has been signaled.
+#[derive(Clone)]
 pub struct AuthorityGuard {
     locked: Option<LockedTarget>,
     abort_flag: Arc<AtomicBool>,

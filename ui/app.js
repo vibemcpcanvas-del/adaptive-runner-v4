@@ -1,14 +1,28 @@
 const invoke = window.__TAURI__?.core?.invoke;
+const listen = window.__TAURI__?.event?.listen;
 
 const els = {
   statePill: document.getElementById("state-pill"),
   kernelBadge: document.getElementById("kernel-badge"),
   armedBadge: document.getElementById("armed-badge"),
+  statusBanner: document.getElementById("status-banner"),
+  savedSelect: document.getElementById("saved-select"),
+  btnLoadSaved: document.getElementById("btn-load-saved"),
+  btnDeleteSaved: document.getElementById("btn-delete-saved"),
+  intentInput: document.getElementById("intent-input"),
+  seqMeta: document.getElementById("seq-meta"),
   stepList: document.getElementById("step-list"),
-  errorText: document.getElementById("error-text"),
+  missingSecretsBox: document.getElementById("missing-secrets-box"),
+  secretAliasInput: document.getElementById("secret-alias-input"),
+  secretValueInput: document.getElementById("secret-value-input"),
+  btnStoreSecret: document.getElementById("btn-store-secret"),
+  btnDeleteSecret: document.getElementById("btn-delete-secret"),
+  windowSelect: document.getElementById("window-select"),
+  btnRefreshWindows: document.getElementById("btn-refresh-windows"),
   hwndInput: document.getElementById("hwnd-input"),
   exeInput: document.getElementById("exe-input"),
   targetConfirm: document.getElementById("target-confirm"),
+  errorText: document.getElementById("error-text"),
   btnAiMap: document.getElementById("btn-ai-map"),
   btnReject: document.getElementById("btn-reject"),
   btnApprove: document.getElementById("btn-approve"),
@@ -16,14 +30,64 @@ const els = {
   btnUnlock: document.getElementById("btn-unlock"),
 };
 
+let windowCache = [];
+
+function setBanner(message, kind = "info") {
+  if (!message) {
+    els.statusBanner.textContent = "";
+    els.statusBanner.className = "banner hidden";
+    return;
+  }
+  els.statusBanner.textContent = message;
+  els.statusBanner.className = `banner banner-${kind}`;
+}
+
+function parseHwnd(raw) {
+  const clean = raw.trim();
+  if (!clean) return 0;
+  if (/^0x[0-9a-f]+$/i.test(clean)) {
+    return Number.parseInt(clean.slice(2), 16) || 0;
+  }
+  return Number.parseInt(clean, 10) || 0;
+}
+
+function renderSavedOptions(saved) {
+  const current = els.savedSelect.value;
+  els.savedSelect.innerHTML = '<option value="">-- Select Saved Sequence --</option>';
+  for (const item of saved || []) {
+    const opt = document.createElement("option");
+    opt.value = item.id;
+    opt.textContent = `${item.name} (${item.id}, ${item.step_count} steps)`;
+    els.savedSelect.appendChild(opt);
+  }
+  if (current && [...els.savedSelect.options].some((o) => o.value === current)) {
+    els.savedSelect.value = current;
+  }
+}
+
 function render(snap) {
   els.statePill.textContent = snap.state;
+  els.statePill.className =
+    snap.state === "S9ErrorLocked"
+      ? "pill pill-danger"
+      : snap.state === "S7ArmedTray" || snap.state === "S8RealtimeMotorLoop"
+        ? "pill pill-ok"
+        : "pill";
 
   els.kernelBadge.textContent = snap.kernel_ready ? "KERNEL READY" : "KERNEL DISCONNECTED";
   els.kernelBadge.className = snap.kernel_ready ? "badge badge-ok" : "badge badge-warn";
 
-  els.armedBadge.textContent = snap.is_armed ? "ARMED (TRAY)" : "DISARMED";
-  els.armedBadge.className = snap.is_armed ? "badge badge-ok" : "badge badge-muted";
+  if (snap.state === "S8RealtimeMotorLoop") {
+    els.armedBadge.textContent = "EXECUTING (S8)";
+    els.armedBadge.className = "badge badge-ok";
+  } else {
+    els.armedBadge.textContent = snap.is_armed ? "ARMED (TRAY)" : "DISARMED";
+    els.armedBadge.className = snap.is_armed ? "badge badge-ok" : "badge badge-muted";
+  }
+
+  els.seqMeta.textContent = snap.sequence_id
+    ? `${snap.sequence_name || snap.sequence_id} (${snap.sequence_id}) — Secrets masked as ••••`
+    : "No sequence mapped. Secrets are strictly masked as ••••.";
 
   els.stepList.innerHTML = "";
   for (const line of snap.masked_steps || []) {
@@ -32,58 +96,177 @@ function render(snap) {
     els.stepList.appendChild(li);
   }
 
+  const missing = snap.missing_secret_aliases || [];
+  if (missing.length > 0) {
+    els.missingSecretsBox.textContent = `Missing in Windows Credential Manager: ${missing.join(", ")}`;
+    els.missingSecretsBox.className = "alert-box";
+    if (!els.secretAliasInput.value.trim()) {
+      els.secretAliasInput.value = missing[0];
+    }
+  } else {
+    els.missingSecretsBox.textContent = "";
+    els.missingSecretsBox.className = "alert-box hidden";
+  }
+
+  renderSavedOptions(snap.saved_sequences);
+
+  if (snap.locked_target) {
+    els.hwndInput.value = String(snap.locked_target.hwnd);
+    els.exeInput.value = snap.locked_target.exe_path;
+  }
+
   els.errorText.textContent = snap.last_error
     ? `Locked (${snap.last_error})`
     : "No active error.";
+  els.errorText.className = snap.last_error ? "hint error-active" : "hint";
 
-  els.btnAiMap.disabled = snap.state !== "S1IdleEditing";
-  els.btnReject.disabled = snap.state !== "S3DraftReview";
-  els.btnApprove.disabled = snap.state !== "S3DraftReview";
-  els.btnSave.disabled = snap.state !== "S4ApprovedVisualCheck";
-  els.targetConfirm.disabled = snap.state !== "S5SequenceSaved";
+  const isIdle = snap.state === "S1IdleEditing";
+  const isReview = snap.state === "S3DraftReview";
+  const isApproved = snap.state === "S4ApprovedVisualCheck";
+  const isSaved = snap.state === "S5SequenceSaved";
+  const isLocked =
+    snap.state === "S6TargetLocked" ||
+    snap.state === "S7ArmedTray" ||
+    snap.state === "S8RealtimeMotorLoop";
+
+  els.btnAiMap.disabled = !isIdle;
+  els.btnLoadSaved.disabled = !isIdle;
+  els.btnDeleteSaved.disabled = !isIdle;
+  els.btnReject.disabled = !isReview;
+  els.btnApprove.disabled = !isReview;
+  els.btnSave.disabled = !isApproved;
+  els.targetConfirm.disabled = !isSaved;
+  els.targetConfirm.checked = isLocked;
   els.btnUnlock.disabled = snap.state !== "S9ErrorLocked";
 }
 
-async function refresh() {
+async function runCommand(cmd, args = {}, successMsg = "") {
   if (!invoke) return;
-  render(await invoke("get_snapshot"));
+  try {
+    const snap = await invoke(cmd, args);
+    render(snap);
+    setBanner(successMsg, "ok");
+    return snap;
+  } catch (err) {
+    setBanner(String(err), "error");
+    return null;
+  }
 }
 
-els.btnAiMap.addEventListener("click", async () => {
+async function refreshWindows() {
   if (!invoke) return;
-  render(await invoke("request_ai_map"));
+  try {
+    windowCache = (await invoke("list_windows")) || [];
+    els.windowSelect.innerHTML =
+      '<option value="">-- Pick running window or enter manually --</option>';
+    for (const w of windowCache) {
+      const exeName = w.exe_path.split(/[/\\]/).pop() || w.exe_path;
+      const opt = document.createElement("option");
+      opt.value = String(w.hwnd);
+      opt.textContent = `${w.title} [${exeName}] (${w.hwnd})`;
+      els.windowSelect.appendChild(opt);
+    }
+  } catch (err) {
+    setBanner(`Window enumeration failed: ${err}`, "error");
+  }
+}
+
+els.btnAiMap.addEventListener("click", () => {
+  runCommand("map_intent_draft", { rawIntent: els.intentInput.value }, "Draft mapped to S3.");
 });
 
-els.btnReject.addEventListener("click", async () => {
-  if (!invoke) return;
-  render(await invoke("reject_draft"));
+els.btnLoadSaved.addEventListener("click", () => {
+  const id = els.savedSelect.value;
+  if (!id) {
+    setBanner("Select a saved sequence first.", "error");
+    return;
+  }
+  runCommand("load_saved_sequence", { id }, `Loaded sequence '${id}' to S4.`);
 });
 
-els.btnApprove.addEventListener("click", async () => {
-  if (!invoke) return;
-  render(await invoke("approve_sequence"));
+els.btnDeleteSaved.addEventListener("click", () => {
+  const id = els.savedSelect.value;
+  if (!id) {
+    setBanner("Select a saved sequence to delete.", "error");
+    return;
+  }
+  runCommand("delete_saved_sequence", { id }, `Deleted saved sequence '${id}'.`);
 });
 
-els.btnSave.addEventListener("click", async () => {
-  if (!invoke) return;
-  render(await invoke("save_sequence", { allSecretsExistInKeyring: true }));
+els.btnReject.addEventListener("click", () => {
+  runCommand("reject_draft", {}, "Draft discarded; back to S1.");
+});
+
+els.btnApprove.addEventListener("click", () => {
+  runCommand("approve_sequence", {}, "Visual check approved (S4).");
+});
+
+els.btnStoreSecret.addEventListener("click", async () => {
+  const alias = els.secretAliasInput.value.trim().toUpperCase();
+  const secret = els.secretValueInput.value;
+  els.secretValueInput.value = "";
+  const snap = await runCommand(
+    "store_keyring_secret",
+    { alias, secret },
+    `Stored {{SECRET:${alias}}} in Windows Credential Manager.`
+  );
+  if (snap) {
+    els.secretAliasInput.value = alias;
+  }
+});
+
+els.btnDeleteSecret.addEventListener("click", () => {
+  const alias = els.secretAliasInput.value.trim().toUpperCase();
+  runCommand(
+    "delete_keyring_secret",
+    { alias },
+    `Removed {{SECRET:${alias}}} from Windows Credential Manager.`
+  );
+});
+
+els.btnSave.addEventListener("click", () => {
+  runCommand("save_sequence", {}, "Sequence verified against Keyring and saved (S5).");
+});
+
+els.btnRefreshWindows.addEventListener("click", refreshWindows);
+
+els.windowSelect.addEventListener("change", () => {
+  const selected = windowCache.find((w) => String(w.hwnd) === els.windowSelect.value);
+  if (!selected) return;
+  els.hwndInput.value = String(selected.hwnd);
+  els.exeInput.value = selected.exe_path;
 });
 
 els.targetConfirm.addEventListener("change", async (e) => {
   if (!invoke || !e.target.checked) return;
-  const targetHwnd = Number.parseInt(els.hwndInput.value.trim(), 10) || 0;
+  const targetHwnd = parseHwnd(els.hwndInput.value);
   const exePath = els.exeInput.value.trim();
-  try {
-    render(await invoke("confirm_target_checkbox", { targetHwnd, exePath }));
-  } catch (err) {
+  const snap = await runCommand(
+    "confirm_target_checkbox",
+    { targetHwnd, exePath },
+    "Target locked (S6). Click window X to minimize to tray and arm."
+  );
+  if (!snap) {
     e.target.checked = false;
-    els.errorText.textContent = String(err);
   }
 });
 
-els.btnUnlock.addEventListener("click", async () => {
-  if (!invoke) return;
-  render(await invoke("unlock_reset"));
+els.btnUnlock.addEventListener("click", () => {
+  runCommand("unlock_reset", {}, "Unlocked and reset to S1.");
 });
 
-refresh();
+async function bootstrap() {
+  if (listen) {
+    await listen("fsm-update", (ev) => {
+      if (ev?.payload) {
+        render(ev.payload);
+      }
+    });
+  }
+  if (invoke) {
+    render(await invoke("get_snapshot"));
+    await refreshWindows();
+  }
+}
+
+bootstrap();
