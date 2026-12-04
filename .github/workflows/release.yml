@@ -108,7 +108,7 @@ jobs:
       #   gh api repos/actions/attest-build-provenance/commits/v2 --jq .sha
       - name: Attest Build Provenance (GitHub Native Attestation API)
         id: attest
-        uses: actions/attest-build-provenance@c074443f1aee8d4aeeae555aebba3282517141b2 # v2.2.3 (verify via gh api)
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: "release-artifacts/adaptive-runner-v4.exe"
 

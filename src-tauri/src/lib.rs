@@ -207,7 +207,8 @@ pub mod app {
                     .on_menu_event(|app_handle, event| match event.id().as_ref() {
                         "show" => {
                             let rt = app_handle.state::<RuntimeState>();
-                            if let Ok(eff) = rt.fsm.lock().unwrap().apply(Event::EvTrayRestore) {
+                            let maybe_eff = rt.fsm.lock().unwrap().apply(Event::EvTrayRestore);
+                            if let Ok(eff) = maybe_eff {
                                 sync_effect(&rt, eff);
                                 if let Some(win) = app_handle.get_webview_window("main") {
                                     let _ = win.show();
@@ -238,7 +239,8 @@ pub mod app {
                         {
                             let app_handle = tray.app_handle();
                             let rt = app_handle.state::<RuntimeState>();
-                            if let Ok(eff) = rt.fsm.lock().unwrap().apply(Event::EvTrayRestore) {
+                            let maybe_eff = rt.fsm.lock().unwrap().apply(Event::EvTrayRestore);
+                            if let Ok(eff) = maybe_eff {
                                 sync_effect(&rt, eff);
                                 if let Some(win) = app_handle.get_webview_window("main") {
                                     let _ = win.show();

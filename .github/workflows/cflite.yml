@@ -27,14 +27,14 @@ jobs:
       #   gh api repos/google/clusterfuzzlite/commits/v1 --jq .sha
       - name: Build Fuzzers
         id: build
-        uses: google/clusterfuzzlite/actions/build_fuzzers@a4923e847681048d04a875153506a294435d6e7b # v1 (verify via gh api)
+        uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
           language: rust
           sanitizer: address
 
       - name: Run Fuzzers (PR code-change mode)
         if: github.event_name == 'pull_request'
-        uses: google/clusterfuzzlite/actions/run_fuzzers@a4923e847681048d04a875153506a294435d6e7b # v1 (verify via gh api)
+        uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           fuzz-seconds: 300
@@ -44,7 +44,7 @@ jobs:
 
       - name: Run Fuzzers (Batch mode)
         if: github.event_name != 'pull_request'
-        uses: google/clusterfuzzlite/actions/run_fuzzers@a4923e847681048d04a875153506a294435d6e7b # v1 (verify via gh api)
+        uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           fuzz-seconds: 1800
