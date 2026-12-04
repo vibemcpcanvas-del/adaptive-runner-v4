@@ -26,7 +26,7 @@ jobs:
       # Verify ossf/scorecard-action commit SHA before pushing:
       #   gh api repos/ossf/scorecard-action/commits/v2.4.1 --jq .sha
       - name: Run analysis
-        uses: ossf/scorecard-action@f49aabe0b5af0936a0987cfb85d86b75731b0186 # v2.4.1 (verify via gh api)
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.4.1 (verify via gh api)
         with:
           results_file: results.sarif
           results_format: sarif
