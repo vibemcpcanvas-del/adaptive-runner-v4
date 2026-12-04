@@ -1,0 +1,626 @@
+/*
+ * adaptive-runner-v4 — Windows KMDF Upper Filter Driver (ar_hid_filter.sys)
+ *
+ * Hardened against technical review:
+ *   [IOCTL-01] Upper filter on Keyboard (kbdclass.sys) and Mouse (mouclass.sys) stacks
+ *   [IOCTL-02] kbfiltr callback swap on IOCTL_INTERNAL_KEYBOARD_CONNECT (single-connect
+ *              guard returning STATUS_SHARING_VIOLATION, DISCONNECT -> STATUS_NOT_IMPLEMENTED)
+ *   [IOCTL-03] Admin-only Control Device (SDDL_DEVOBJ_SYS_ALL_ADM_ALL), non-power-managed
+ *              I/O queues, PnP ref-counted PASSIVE_LEVEL WdfObjectDelete, and multi-device
+ *              hotplug failover list under WDFSPINLOCK
+ *   [IOCTL-04] Inverted Call IOCTL_AR_WAIT_TRIGGER (WdfIoQueueDispatchManual + cancellation)
+ *   [HVCI]     POOL_NX_OPTIN + ExInitializeDriverRuntime(DrvRtPoolNxOptIn)
+ *              (Any future dynamic pool allocations MUST use ExAllocatePool2 + POOL_FLAG_NON_PAGED)
+ */
+
+#define POOL_NX_OPTIN 1
+
+#include <ntddk.h>
+#include <wdf.h>
+#include <kbdmou.h>
+#include <ntddkbd.h>
+#include <ntddmou.h>
+#include <wdmsec.h>
+
+#include "ar_filter_ioctl.h"
+
+typedef enum _AR_STACK_TYPE {
+    ArStackUnknown = 0,
+    ArStackKeyboard = 1,
+    ArStackMouse = 2
+} AR_STACK_TYPE;
+
+typedef struct _FILTER_EXTENSION {
+    WDFDEVICE                 WdfDevice;
+    AR_STACK_TYPE             StackType;
+    CONNECT_DATA              UpperConnectData;
+    BOOLEAN                   Connected;
+    struct _FILTER_EXTENSION *NextFilter;
+} FILTER_EXTENSION, *PFILTER_EXTENSION;
+
+WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(FILTER_EXTENSION, ArGetFilterExt)
+
+/* Global control state synchronized under g_StateLock (DISPATCH_LEVEL WDFSPINLOCK). */
+static WDFDEVICE         g_ControlDevice = NULL;
+static WDFQUEUE          g_TriggerQueue = NULL;
+static WDFSPINLOCK       g_StateLock = NULL;
+static PFILTER_EXTENSION g_FilterListHead = NULL;
+static PFILTER_EXTENSION g_KbdFilter = NULL;
+static PFILTER_EXTENSION g_MouseFilter = NULL;
+static LONG              g_PnpDeviceCount = 0;
+static volatile BOOLEAN  g_IsArmed = FALSE;
+static volatile BOOLEAN  g_CapsDebounce = FALSE;
+
+DRIVER_INITIALIZE DriverEntry;
+EVT_WDF_DRIVER_DEVICE_ADD ArEvtDeviceAdd;
+EVT_WDF_IO_QUEUE_IO_INTERNAL_DEVICE_CONTROL ArFilterEvtInternalIoctl;
+EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL ArControlEvtIoDeviceControl;
+EVT_WDF_IO_QUEUE_IO_CANCELED_ON_QUEUE ArTriggerEvtCanceledOnQueue;
+EVT_WDF_OBJECT_CONTEXT_CLEANUP ArFilterEvtCleanup;
+
+static VOID
+ArTrackFilterLocked(
+    _In_ PFILTER_EXTENSION Ext
+)
+{
+    for (PFILTER_EXTENSION cur = g_FilterListHead; cur != NULL; cur = cur->NextFilter) {
+        if (cur == Ext) {
+            return;
+        }
+    }
+    Ext->NextFilter = g_FilterListHead;
+    g_FilterListHead = Ext;
+}
+
+static PFILTER_EXTENSION
+ArFindActiveFilterLocked(
+    _In_ AR_STACK_TYPE StackType
+)
+{
+    for (PFILTER_EXTENSION cur = g_FilterListHead; cur != NULL; cur = cur->NextFilter) {
+        if (cur->Connected &&
+            cur->StackType == StackType &&
+            cur->UpperConnectData.ClassService != NULL) {
+            return cur;
+        }
+    }
+    return NULL;
+}
+
+static VOID
+ArUntrackFilterLocked(
+    _In_ PFILTER_EXTENSION Ext
+)
+{
+    PFILTER_EXTENSION *link = &g_FilterListHead;
+    while (*link != NULL) {
+        if (*link == Ext) {
+            *link = Ext->NextFilter;
+            Ext->NextFilter = NULL;
+            break;
+        }
+        link = &((*link)->NextFilter);
+    }
+
+    Ext->Connected = FALSE;
+
+    /* Fail over global active pointers to another connected filter instance if present. */
+    if (g_KbdFilter == Ext) {
+        g_KbdFilter = ArFindActiveFilterLocked(ArStackKeyboard);
+    }
+    if (g_MouseFilter == Ext) {
+        g_MouseFilter = ArFindActiveFilterLocked(ArStackMouse);
+    }
+}
+
+static VOID
+ArCompletePendingTriggerLocked(
+    _In_ ULONG EventCode
+)
+{
+    if (g_TriggerQueue == NULL) {
+        return;
+    }
+
+    WDFREQUEST pendingRequest = NULL;
+    NTSTATUS status = WdfIoQueueRetrieveNextRequest(g_TriggerQueue, &pendingRequest);
+    if (!NT_SUCCESS(status) || pendingRequest == NULL) {
+        return;
+    }
+
+    PAR_TRIGGER_EVENT outEvent = NULL;
+    size_t outLen = 0;
+    status = WdfRequestRetrieveOutputBuffer(
+        pendingRequest,
+        sizeof(AR_TRIGGER_EVENT),
+        (PVOID *)&outEvent,
+        &outLen
+    );
+
+    if (NT_SUCCESS(status) && outEvent != NULL && outLen >= sizeof(AR_TRIGGER_EVENT)) {
+        outEvent->EventCode = EventCode;
+        WdfRequestCompleteWithInformation(pendingRequest, STATUS_SUCCESS, sizeof(AR_TRIGGER_EVENT));
+    } else {
+        WdfRequestComplete(pendingRequest, STATUS_BUFFER_TOO_SMALL);
+    }
+}
+
+/*
+ * [IOCTL-02] Swapped Keyboard Class Service Callback (runs at DISPATCH_LEVEL).
+ * Pure pass-through when g_IsArmed == FALSE (safe coexistence with 3rd-party filters).
+ */
+static VOID
+ArKeyboardServiceCallback(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PKEYBOARD_INPUT_DATA InputDataStart,
+    _In_ PKEYBOARD_INPUT_DATA InputDataEnd,
+    _Inout_ PULONG InputDataConsumed
+)
+{
+    WDFDEVICE wdfDevice = WdfWdmDeviceGetWdfDeviceHandle(DeviceObject);
+    PFILTER_EXTENSION ext = ArGetFilterExt(wdfDevice);
+
+    if (!ext->Connected || ext->UpperConnectData.ClassService == NULL) {
+        *InputDataConsumed = (ULONG)(InputDataEnd - InputDataStart);
+        return;
+    }
+
+    PSERVICE_CALLBACK_ROUTINE origService =
+        (PSERVICE_CALLBACK_ROUTINE)ext->UpperConnectData.ClassService;
+
+    if (!g_IsArmed) {
+        origService(
+            ext->UpperConnectData.ClassDeviceObject,
+            InputDataStart,
+            InputDataEnd,
+            InputDataConsumed
+        );
+        return;
+    }
+
+    ULONG totalPackets = (ULONG)(InputDataEnd - InputDataStart);
+    ULONG consumedTotal = 0;
+
+    for (ULONG i = 0; i < totalPackets; ++i) {
+        KEYBOARD_INPUT_DATA pkt = InputDataStart[i];
+        BOOLEAN isBreak = (pkt.Flags & KEY_BREAK) != 0;
+
+        if (pkt.MakeCode == AR_SCANCODE_CAPSLOCK) {
+            WdfSpinLockAcquire(g_StateLock);
+            if (!isBreak) {
+                if (!g_CapsDebounce) {
+                    g_CapsDebounce = TRUE;
+                    ArCompletePendingTriggerLocked(AR_TRIGGER_CAPSLOCK);
+                }
+            } else {
+                g_CapsDebounce = FALSE;
+            }
+            WdfSpinLockRelease(g_StateLock);
+            consumedTotal += 1;
+            continue;
+        }
+
+        if (pkt.MakeCode == AR_SCANCODE_ESC && !isBreak) {
+            WdfSpinLockAcquire(g_StateLock);
+            ArCompletePendingTriggerLocked(AR_TRIGGER_ESC_ABORT);
+            WdfSpinLockRelease(g_StateLock);
+        }
+
+        ULONG singleConsumed = 0;
+        origService(
+            ext->UpperConnectData.ClassDeviceObject,
+            &pkt,
+            &pkt + 1,
+            &singleConsumed
+        );
+        consumedTotal += singleConsumed;
+    }
+
+    *InputDataConsumed = consumedTotal;
+}
+
+static VOID
+ArTriggerEvtCanceledOnQueue(
+    _In_ WDFQUEUE Queue,
+    _In_ WDFREQUEST Request
+)
+{
+    UNREFERENCED_PARAMETER(Queue);
+    WdfRequestComplete(Request, STATUS_CANCELLED);
+}
+
+static NTSTATUS
+ArCreateControlDevice(
+    _In_ WDFDRIVER Driver
+)
+{
+    NTSTATUS status;
+    PWDFDEVICE_INIT devInit = NULL;
+    WDF_IO_QUEUE_CONFIG ioQueueConfig;
+    WDF_IO_QUEUE_CONFIG triggerQueueConfig;
+    UNICODE_STRING devName;
+    UNICODE_STRING symLink;
+
+    devInit = WdfControlDeviceInitAllocate(Driver, &SDDL_DEVOBJ_SYS_ALL_ADM_ALL);
+    if (devInit == NULL) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    WdfDeviceInitSetDeviceType(devInit, FILE_DEVICE_AR_FILTER);
+    WdfDeviceInitSetExclusive(devInit, FALSE);
+
+    RtlInitUnicodeString(&devName, AR_DEVICE_NAME);
+    status = WdfDeviceInitAssignName(devInit, &devName);
+    if (!NT_SUCCESS(status)) {
+        WdfDeviceInitFree(devInit);
+        return status;
+    }
+
+    status = WdfDeviceCreate(&devInit, WDF_NO_OBJECT_ATTRIBUTES, &g_ControlDevice);
+    if (!NT_SUCCESS(status)) {
+        if (devInit != NULL) {
+            WdfDeviceInitFree(devInit);
+        }
+        return status;
+    }
+
+    RtlInitUnicodeString(&symLink, AR_SYMLINK_NAME);
+    status = WdfDeviceCreateSymbolicLink(g_ControlDevice, &symLink);
+    if (!NT_SUCCESS(status)) {
+        WdfObjectDelete(g_ControlDevice);
+        g_ControlDevice = NULL;
+        return status;
+    }
+
+    WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&ioQueueConfig, WdfIoQueueDispatchParallel);
+    ioQueueConfig.PowerManaged = WdfFalse;
+    ioQueueConfig.EvtIoDeviceControl = ArControlEvtIoDeviceControl;
+
+    status = WdfIoQueueCreate(
+        g_ControlDevice,
+        &ioQueueConfig,
+        WDF_NO_OBJECT_ATTRIBUTES,
+        NULL
+    );
+    if (!NT_SUCCESS(status)) {
+        WdfObjectDelete(g_ControlDevice);
+        g_ControlDevice = NULL;
+        return status;
+    }
+
+    WDF_IO_QUEUE_CONFIG_INIT(&triggerQueueConfig, WdfIoQueueDispatchManual);
+    triggerQueueConfig.PowerManaged = WdfFalse;
+    triggerQueueConfig.EvtIoCanceledOnQueue = ArTriggerEvtCanceledOnQueue;
+
+    status = WdfIoQueueCreate(
+        g_ControlDevice,
+        &triggerQueueConfig,
+        WDF_NO_OBJECT_ATTRIBUTES,
+        &g_TriggerQueue
+    );
+    if (!NT_SUCCESS(status)) {
+        WdfObjectDelete(g_ControlDevice);
+        g_ControlDevice = NULL;
+        return status;
+    }
+
+    WdfControlFinishInitializing(g_ControlDevice);
+    return STATUS_SUCCESS;
+}
+
+static VOID
+ArControlEvtIoDeviceControl(
+    _In_ WDFQUEUE Queue,
+    _In_ WDFREQUEST Request,
+    _In_ size_t OutputBufferLength,
+    _In_ size_t InputBufferLength,
+    _In_ ULONG IoControlCode
+)
+{
+    UNREFERENCED_PARAMETER(Queue);
+    NTSTATUS status = STATUS_INVALID_DEVICE_REQUEST;
+    size_t info = 0;
+
+    switch (IoControlCode) {
+    case IOCTL_AR_SET_ARMED: {
+        PBOOLEAN armedIn = NULL;
+        if (InputBufferLength < sizeof(BOOLEAN)) {
+            status = STATUS_BUFFER_TOO_SMALL;
+            break;
+        }
+        status = WdfRequestRetrieveInputBuffer(Request, sizeof(BOOLEAN), (PVOID *)&armedIn, NULL);
+        if (!NT_SUCCESS(status)) {
+            break;
+        }
+
+        WdfSpinLockAcquire(g_StateLock);
+        g_IsArmed = (*armedIn != FALSE);
+        if (!g_IsArmed) {
+            g_CapsDebounce = FALSE;
+        }
+        WdfSpinLockRelease(g_StateLock);
+        status = STATUS_SUCCESS;
+        break;
+    }
+
+    case IOCTL_AR_INJECT_KEYBOARD: {
+        PAR_KEY_PACKET keyIn = NULL;
+        if (InputBufferLength < sizeof(AR_KEY_PACKET)) {
+            status = STATUS_BUFFER_TOO_SMALL;
+            break;
+        }
+        status = WdfRequestRetrieveInputBuffer(Request, sizeof(AR_KEY_PACKET), (PVOID *)&keyIn, NULL);
+        if (!NT_SUCCESS(status)) {
+            break;
+        }
+
+        KEYBOARD_INPUT_DATA kbdData;
+        RtlZeroMemory(&kbdData, sizeof(kbdData));
+        kbdData.UnitId = 0;
+        kbdData.MakeCode = keyIn->MakeCode;
+        kbdData.Flags = keyIn->Flags;
+
+        WdfSpinLockAcquire(g_StateLock);
+        if (g_KbdFilter != NULL &&
+            g_KbdFilter->Connected &&
+            g_KbdFilter->UpperConnectData.ClassService != NULL) {
+            ULONG consumed = 0;
+            PSERVICE_CALLBACK_ROUTINE origService =
+                (PSERVICE_CALLBACK_ROUTINE)g_KbdFilter->UpperConnectData.ClassService;
+            origService(
+                g_KbdFilter->UpperConnectData.ClassDeviceObject,
+                &kbdData,
+                &kbdData + 1,
+                &consumed
+            );
+            status = (consumed == 1) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
+        } else {
+            status = STATUS_DEVICE_NOT_READY;
+        }
+        WdfSpinLockRelease(g_StateLock);
+        break;
+    }
+
+    case IOCTL_AR_INJECT_MOUSE: {
+        PAR_MOUSE_PACKET mouseIn = NULL;
+        if (InputBufferLength < sizeof(AR_MOUSE_PACKET)) {
+            status = STATUS_BUFFER_TOO_SMALL;
+            break;
+        }
+        status = WdfRequestRetrieveInputBuffer(Request, sizeof(AR_MOUSE_PACKET), (PVOID *)&mouseIn, NULL);
+        if (!NT_SUCCESS(status)) {
+            break;
+        }
+
+        MOUSE_INPUT_DATA mouData;
+        RtlZeroMemory(&mouData, sizeof(mouData));
+        mouData.UnitId = 0;
+        mouData.Flags = mouseIn->Flags;
+        mouData.ButtonFlags = mouseIn->ButtonFlags;
+        mouData.ButtonData = mouseIn->ButtonData;
+        mouData.LastX = mouseIn->LastX;
+        mouData.LastY = mouseIn->LastY;
+
+        WdfSpinLockAcquire(g_StateLock);
+        if (g_MouseFilter != NULL &&
+            g_MouseFilter->Connected &&
+            g_MouseFilter->UpperConnectData.ClassService != NULL) {
+            ULONG consumed = 0;
+            PSERVICE_CALLBACK_ROUTINE origService =
+                (PSERVICE_CALLBACK_ROUTINE)g_MouseFilter->UpperConnectData.ClassService;
+            origService(
+                g_MouseFilter->UpperConnectData.ClassDeviceObject,
+                &mouData,
+                &mouData + 1,
+                &consumed
+            );
+            status = (consumed == 1) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
+        } else {
+            status = STATUS_DEVICE_NOT_READY;
+        }
+        WdfSpinLockRelease(g_StateLock);
+        break;
+    }
+
+    case IOCTL_AR_WAIT_TRIGGER: {
+        if (OutputBufferLength < sizeof(AR_TRIGGER_EVENT)) {
+            status = STATUS_BUFFER_TOO_SMALL;
+            break;
+        }
+        status = WdfRequestForwardToIoQueue(Request, g_TriggerQueue);
+        if (NT_SUCCESS(status)) {
+            return;
+        }
+        break;
+    }
+
+    default:
+        status = STATUS_INVALID_DEVICE_REQUEST;
+        break;
+    }
+
+    WdfRequestCompleteWithInformation(Request, status, info);
+}
+
+static VOID
+ArFilterEvtInternalIoctl(
+    _In_ WDFQUEUE Queue,
+    _In_ WDFREQUEST Request,
+    _In_ size_t OutputBufferLength,
+    _In_ size_t InputBufferLength,
+    _In_ ULONG IoControlCode
+)
+{
+    UNREFERENCED_PARAMETER(OutputBufferLength);
+    UNREFERENCED_PARAMETER(InputBufferLength);
+
+    WDFDEVICE device = WdfIoQueueGetDevice(Queue);
+    PFILTER_EXTENSION ext = ArGetFilterExt(device);
+    NTSTATUS status;
+
+    if (IoControlCode == IOCTL_INTERNAL_KEYBOARD_CONNECT) {
+        if (ext->UpperConnectData.ClassService != NULL) {
+            WdfRequestComplete(Request, STATUS_SHARING_VIOLATION);
+            return;
+        }
+
+        PCONNECT_DATA connectData = NULL;
+        size_t length = 0;
+        status = WdfRequestRetrieveInputBuffer(
+            Request,
+            sizeof(CONNECT_DATA),
+            (PVOID *)&connectData,
+            &length
+        );
+        if (!NT_SUCCESS(status) || connectData == NULL) {
+            WdfRequestComplete(Request, status);
+            return;
+        }
+
+        WdfSpinLockAcquire(g_StateLock);
+        ext->StackType = ArStackKeyboard;
+        ext->UpperConnectData = *connectData;
+        ext->Connected = TRUE;
+        ArTrackFilterLocked(ext);
+        g_KbdFilter = ext;
+        WdfSpinLockRelease(g_StateLock);
+
+        connectData->ClassDeviceObject = WdfDeviceWdmGetDeviceObject(device);
+        connectData->ClassService = (PVOID)ArKeyboardServiceCallback;
+    } else if (IoControlCode == IOCTL_INTERNAL_KEYBOARD_DISCONNECT ||
+               IoControlCode == IOCTL_INTERNAL_MOUSE_DISCONNECT) {
+        WdfRequestComplete(Request, STATUS_NOT_IMPLEMENTED);
+        return;
+    } else if (IoControlCode == IOCTL_INTERNAL_MOUSE_CONNECT) {
+        if (ext->UpperConnectData.ClassService != NULL) {
+            WdfRequestComplete(Request, STATUS_SHARING_VIOLATION);
+            return;
+        }
+
+        PCONNECT_DATA connectData = NULL;
+        size_t length = 0;
+        status = WdfRequestRetrieveInputBuffer(
+            Request,
+            sizeof(CONNECT_DATA),
+            (PVOID *)&connectData,
+            &length
+        );
+        if (!NT_SUCCESS(status) || connectData == NULL) {
+            WdfRequestComplete(Request, status);
+            return;
+        }
+
+        WdfSpinLockAcquire(g_StateLock);
+        ext->StackType = ArStackMouse;
+        ext->UpperConnectData = *connectData;
+        ext->Connected = TRUE;
+        ArTrackFilterLocked(ext);
+        g_MouseFilter = ext;
+        WdfSpinLockRelease(g_StateLock);
+    }
+
+    WDF_REQUEST_SEND_OPTIONS options;
+    WDF_REQUEST_SEND_OPTIONS_INIT(&options, WDF_REQUEST_SEND_OPTION_SEND_AND_FORGET);
+
+    if (!WdfRequestSend(Request, WdfDeviceGetIoTarget(device), &options)) {
+        status = WdfRequestGetStatus(Request);
+        WdfRequestComplete(Request, status);
+    }
+}
+
+static VOID
+ArFilterEvtCleanup(
+    _In_ WDFOBJECT Object
+)
+{
+    PFILTER_EXTENSION ext = ArGetFilterExt((WDFDEVICE)Object);
+    WDFDEVICE controlToDelete = NULL;
+
+    if (g_StateLock != NULL) {
+        WdfSpinLockAcquire(g_StateLock);
+        ArUntrackFilterLocked(ext);
+        WdfSpinLockRelease(g_StateLock);
+    }
+
+    if (InterlockedDecrement(&g_PnpDeviceCount) == 0) {
+        WdfSpinLockAcquire(g_StateLock);
+        controlToDelete = g_ControlDevice;
+        g_ControlDevice = NULL;
+        g_TriggerQueue = NULL;
+        g_IsArmed = FALSE;
+        g_CapsDebounce = FALSE;
+        WdfSpinLockRelease(g_StateLock);
+
+        if (controlToDelete != NULL && KeGetCurrentIrql() == PASSIVE_LEVEL) {
+            WdfObjectDelete(controlToDelete);
+        }
+    }
+}
+
+NTSTATUS
+ArEvtDeviceAdd(
+    _In_ WDFDRIVER Driver,
+    _Inout_ PWDFDEVICE_INIT DeviceInit
+)
+{
+    WdfFdoInitSetFilter(DeviceInit);
+
+    WDF_OBJECT_ATTRIBUTES attrs;
+    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attrs, FILTER_EXTENSION);
+    attrs.EvtCleanupCallback = ArFilterEvtCleanup;
+
+    WDFDEVICE device = NULL;
+    NTSTATUS status = WdfDeviceCreate(&DeviceInit, &attrs, &device);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    PFILTER_EXTENSION ext = ArGetFilterExt(device);
+    RtlZeroMemory(ext, sizeof(*ext));
+    ext->WdfDevice = device;
+
+    WDF_IO_QUEUE_CONFIG queueConfig;
+    WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&queueConfig, WdfIoQueueDispatchParallel);
+    queueConfig.EvtIoInternalDeviceControl = ArFilterEvtInternalIoctl;
+
+    status = WdfIoQueueCreate(device, &queueConfig, WDF_NO_OBJECT_ATTRIBUTES, NULL);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    if (InterlockedIncrement(&g_PnpDeviceCount) == 1 && g_ControlDevice == NULL) {
+        status = ArCreateControlDevice(Driver);
+        if (!NT_SUCCESS(status)) {
+            InterlockedDecrement(&g_PnpDeviceCount);
+            return status;
+        }
+    }
+
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+DriverEntry(
+    _In_ PDRIVER_OBJECT DriverObject,
+    _In_ PUNICODE_STRING RegistryPath
+)
+{
+    ExInitializeDriverRuntime(DrvRtPoolNxOptIn);
+
+    WDF_DRIVER_CONFIG config;
+    WDF_DRIVER_CONFIG_INIT(&config, ArEvtDeviceAdd);
+
+    WDFDRIVER driver = NULL;
+    NTSTATUS status = WdfDriverCreate(
+        DriverObject,
+        RegistryPath,
+        WDF_NO_OBJECT_ATTRIBUTES,
+        &config,
+        &driver
+    );
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    return WdfSpinLockCreate(WDF_NO_OBJECT_ATTRIBUTES, &g_StateLock);
+}

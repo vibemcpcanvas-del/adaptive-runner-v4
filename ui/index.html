@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Adaptive Runner v4</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="title">adaptive-runner-v4</span>
+      <span id="state-pill" class="pill">S0DriverConnecting</span>
+    </div>
+    <div class="badges">
+      <span id="kernel-badge" class="badge badge-warn">KERNEL DISCONNECTED</span>
+      <span id="armed-badge" class="badge badge-muted">DISARMED</span>
+    </div>
+  </header>
+
+  <main class="grid">
+    <section class="card" id="panel-edit">
+      <h2>1. Sequence Intent (S1–S3)</h2>
+      <textarea id="intent-input" rows="4" placeholder="Describe action sequence... Credentials must use {{SECRET:ALIAS}} tokens."></textarea>
+      <div class="row">
+        <button id="btn-ai-map" type="button">Map Sequence (S1 → S2)</button>
+        <button id="btn-reject" type="button" class="secondary">Reject Draft (S3 → S1)</button>
+        <button id="btn-approve" type="button" class="primary">Approve Visual Check (S3 → S4)</button>
+      </div>
+    </section>
+
+    <section class="card" id="panel-preview">
+      <h2>2. Visual Verification & Save (S4–S5)</h2>
+      <p class="hint">Secrets are strictly masked as <code>••••</code>. IME pre-check runs before S8 injection.</p>
+      <ol id="step-list" class="steps"></ol>
+      <div class="row">
+        <button id="btn-save" type="button" class="primary">Save & Verify Keyring (S4 → S5)</button>
+      </div>
+    </section>
+
+    <section class="card" id="panel-target">
+      <h2>3. Target Window Lock & Arm (S5–S7)</h2>
+      <div class="field">
+        <label for="hwnd-input">Target HWND (hex or decimal)</label>
+        <input id="hwnd-input" type="text" placeholder="e.g. 131284" />
+      </div>
+      <div class="field">
+        <label for="exe-input">Target Executable Path</label>
+        <input id="exe-input" type="text" placeholder="C:\Program Files\App\target.exe" />
+      </div>
+      <label class="checkbox">
+        <input id="target-confirm" type="checkbox" />
+        <span>Lock target HWND in authority_guard.rs (S5 → S6)</span>
+      </label>
+      <p class="hint">Click window <strong>X</strong> in S6 to minimize to system tray and arm kernel filter (<code>IOCTL_AR_SET_ARMED(TRUE)</code> → S7). Press <code>CapsLock</code> in target window to run (S8), or <code>ESC</code> for emergency abort (S9).</p>
+    </section>
+
+    <section class="card" id="panel-error">
+      <h2>4. Lock / Recovery (S9)</h2>
+      <p id="error-text" class="hint">No active error.</p>
+      <button id="btn-unlock" type="button" class="danger">Unlock & Reset to S1 (S9 → S1)</button>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

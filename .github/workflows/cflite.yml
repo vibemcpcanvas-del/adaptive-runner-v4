@@ -1,0 +1,53 @@
+name: ClusterFuzzLite
+
+on:
+  pull_request:
+    branches: ["main"]
+  push:
+    branches: ["main"]
+  schedule:
+    - cron: "0 4 * * *"
+
+permissions: {}
+
+jobs:
+  fuzzing:
+    name: ClusterFuzzLite (Rust FSM)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      # Verify current v1 commit SHA before pushing:
+      #   gh api repos/google/clusterfuzzlite/commits/v1 --jq .sha
+      - name: Build Fuzzers
+        id: build
+        uses: google/clusterfuzzlite/actions/build_fuzzers@a4923e847681048d04a875153506a294435d6e7b # v1 (verify via gh api)
+        with:
+          language: rust
+          sanitizer: address
+
+      - name: Run Fuzzers (PR code-change mode)
+        if: github.event_name == 'pull_request'
+        uses: google/clusterfuzzlite/actions/run_fuzzers@a4923e847681048d04a875153506a294435d6e7b # v1 (verify via gh api)
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          fuzz-seconds: 300
+          mode: "code-change"
+          sanitizer: address
+          output-sarif: true
+
+      - name: Run Fuzzers (Batch mode)
+        if: github.event_name != 'pull_request'
+        uses: google/clusterfuzzlite/actions/run_fuzzers@a4923e847681048d04a875153506a294435d6e7b # v1 (verify via gh api)
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          fuzz-seconds: 1800
+          mode: "batch"
+          sanitizer: address
+          output-sarif: true

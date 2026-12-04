@@ -1,0 +1,49 @@
+name: Windows CI (Rust + KMDF Driver)
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions: {}
+
+jobs:
+  build-windows:
+    name: Build Rust Binaries & KMDF Driver
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Run Rust FSM & Installer unit tests
+        run: |
+          cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --lib
+          cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --bin ar-filter-installer
+
+      - name: Build Tauri v2 desktop app and UpperFilters installer
+        run: |
+          cargo build --manifest-path src-tauri/Cargo.toml --release
+          cargo build --manifest-path src-tauri/Cargo.toml --release --bin ar-filter-installer
+
+      - name: Build KMDF driver (ar_hid_filter.sys) when WDK is present
+        shell: pwsh
+        run: |
+          $wdkRoot = "C:\Program Files (x86)\Windows Kits\10"
+          if (-not (Test-Path "$wdkRoot\Include")) {
+            Write-Host "WDK not pre-installed on runner; install WDK NuGet or self-hosted WDK runner for kernel build."
+            exit 0
+          }
+          $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
+            -latest -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\MSBuild.exe | Select-Object -First 1
+          if ($msbuild) {
+            & $msbuild driver/ar_hid_filter.vcxproj /p:Configuration=Release /p:Platform=x64 /m
+            $infVerif = Get-ChildItem "$wdkRoot\Tools" -Recurse -Filter "infverif.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($infVerif) {
+              & $infVerif.FullName /v /u driver/x64/Release/ar_hid_filter/ar_hid_filter.inf
+            }
+          }
