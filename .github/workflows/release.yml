@@ -107,6 +107,10 @@ jobs:
           & pwsh -Command "$env:CLOUD_HSM_SIGN_CMD release-artifacts/ar-filter-installer.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ("${{ steps.driver_build.outputs.cab_ready }}" -eq "true") {
+            & pwsh -Command "$env:CLOUD_HSM_SIGN_CMD ar_drv_pkg/ar_hid_filter.sys"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            makecab /f driver.ddf
+            if ($LASTEXITCODE -ne 0) { throw "makecab failed after EV signing .sys with exit code $LASTEXITCODE" }
             & pwsh -Command "$env:CLOUD_HSM_SIGN_CMD release-artifacts/ar_hid_filter.cab"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
@@ -125,10 +129,29 @@ jobs:
             Write-Host "Microsoft Hardware Dev Center Entra ID secrets not set; skipping Partner Center submission."
             exit 0
           }
+          $fwVer = "${{ github.ref_name }}".TrimStart('v')
+          $signedZip = "release-artifacts/ar_hid_filter-microsoft-signed.zip"
           ./scripts/submit-hardware-signing.ps1 `
             -PackagePath "release-artifacts/ar_hid_filter.cab" `
             -ProductName "adaptive-runner-v4-${{ github.ref_name }}" `
-            -OutputZipPath "release-artifacts/ar_hid_filter-microsoft-signed.zip"
+            -FirmwareVersion $fwVer `
+            -OutputZipPath $signedZip
+          $extractDir = "release-artifacts/signed-driver"
+          New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
+          Expand-Archive -Path $signedZip -DestinationPath $extractDir -Force
+          $signedFiles = Get-ChildItem $extractDir -Recurse -File | Where-Object { $_.Extension -in @(".sys", ".cat", ".inf") }
+          if (-not $signedFiles) {
+            throw "No signed .sys/.cat/.inf files found in $signedZip"
+          }
+          foreach ($f in $signedFiles) {
+            Copy-Item $f.FullName "release-artifacts/$($f.Name)" -Force
+            if ($f.Extension -in @(".sys", ".cat")) {
+              $sig = Get-AuthenticodeSignature "release-artifacts/$($f.Name)"
+              if ($sig.Status -ne "Valid") {
+                throw "Authenticode signature verification failed for $($f.Name): $($sig.Status)"
+              }
+            }
+          }
 
       - name: Generate SHA256SUMS
         shell: pwsh

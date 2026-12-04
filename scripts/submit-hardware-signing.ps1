@@ -18,7 +18,8 @@ param(
     [string]$TenantId = $env:ENTRA_TENANT_ID,
     [string]$ClientId = $env:ENTRA_CLIENT_ID,
     [string]$ClientSecret = $env:ENTRA_CLIENT_SECRET,
-    [string[]]$RequestedSignatures = @("WINDOWS_v100_X64_TH1_FULL", "WINDOWS_v100_X64_NI_FULL"),
+    [string]$FirmwareVersion = "4.4.0",
+    [string[]]$RequestedSignatures = @("WINDOWS_v100_X64_TH1_FULL", "WINDOWS_v100_X64_NI_FULL", "WINDOWS_v100_X64_GE_FULL"),
     [int]$PollIntervalSeconds = 20,
     [int]$MaxPollMinutes = 45
 )
@@ -61,7 +62,7 @@ $productBody = @{
     testHarness         = "attestation"
     announcementDate    = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     deviceMetadataIds   = @()
-    firmwareVersion     = "4.3.0"
+    firmwareVersion     = $FirmwareVersion
     deviceType          = "external"
     isTestSign          = $false
     isFlightSign        = $false
@@ -130,6 +131,9 @@ while ((Get-Date) -lt $deadline) {
             throw "Submission completed but signedPackage URL was not found."
         }
         Invoke-WebRequest -Uri $signedUrl -OutFile $OutputZipPath
+        if (-not (Test-Path $OutputZipPath) -or (Get-Item $OutputZipPath).Length -eq 0) {
+            throw "Downloaded Microsoft-signed driver package is missing or empty: $OutputZipPath"
+        }
         Write-Host "Downloaded Microsoft-signed driver package to $OutputZipPath"
         exit 0
     }

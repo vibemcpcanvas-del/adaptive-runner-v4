@@ -15,7 +15,7 @@ Class       = Keyboard
 ClassGuid   = {4D36E96B-E325-11CE-BFC1-08002BE10318}
 Provider    = %ManufacturerName%
 CatalogFile = ar_hid_filter.cat
-DriverVer   = 12/04/2026,4.3.0.0
+DriverVer   = 12/04/2026,4.4.0.0
 PnpLockdown = 1
 
 [DestinationDirs]
