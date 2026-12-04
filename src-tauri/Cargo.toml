@@ -33,7 +33,7 @@ tauri = { version = "2.12", features = ["tray-icon"], optional = true }
 tauri-build = { version = "2.7", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Foundation",
     "Win32_Security",
