@@ -1,35 +1,62 @@
-name: Zero-Touch Release, Cloud Signing & Provenance
+name: Release
 
 on:
-  push:
-    tags:
-      - "v4.*"
+  pull_request:
+    types:
+      - closed
+    branches:
+      - main
 
 permissions: {}
 
 jobs:
   release:
-    name: Build, Cloud EV Sign, Partner Center Sign & Attest
+    name: Build, Sign, Attest & Publish
+    if: github.event.pull_request.merged == true
     runs-on: windows-latest
     permissions:
       contents: write
       id-token: write
       attestations: write
+
     steps:
-      - name: Checkout repository
+      - name: Checkout merged main branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: main
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Create next release tag
+        id: tag
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tags = git tag --list "v4.*" --sort=-v:refname
+
+          if ($tags.Count -eq 0) {
+            $nextTag = "v4.0.1"
+          } elseif ($tags[0] -match '^v4\.(\d+)\.(\d+)$') {
+            $nextTag = "v4.$($Matches[1]).$([int]$Matches[2] + 1)"
+          } else {
+            throw "Cannot determine the next version from tag: $tags[0]"
+          }
+
+          git tag $nextTag
+          git push origin $nextTag
+
+          "tag=$nextTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "fwver=$($nextTag.TrimStart('v'))" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Created release tag: $nextTag"
 
       - name: Run Rust FSM & Installer tests
         run: |
           cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --lib
           cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --bin ar-filter-installer
 
-      - name: Build Windows Release Binaries
-        run: |
-          cargo build --manifest-path src-tauri/Cargo.toml --release
-          cargo build --manifest-path src-tauri/Cargo.toml --release --bin ar-filter-installer
+      - name: Build UpperFilters installer helper
+        run: cargo build --manifest-path src-tauri/Cargo.toml --release --no-default-features --bin ar-filter-installer
 
       - name: Setup NuGet CLI for WDK
         uses: NuGet/setup-nuget@fd55a6f3b34392fa83fde1454582407d8c714123 # v4.0
@@ -40,7 +67,6 @@ jobs:
         run: |
           $outDir = "release-artifacts"
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-          Copy-Item "src-tauri/target/release/adaptive-runner-v4.exe" "$outDir/"
           Copy-Item "src-tauri/target/release/ar-filter-installer.exe" "$outDir/"
 
           $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
@@ -73,6 +99,7 @@ jobs:
             throw "Inf2Cat did not generate the required ar_hid_filter.cat."
           }
           Copy-Item $catalogPath "$pkgDir/"
+
           $ddfLines = @(
             ".OPTION EXPLICIT",
             ".Set CabinetNameTemplate=ar_hid_filter.cab",
@@ -85,6 +112,7 @@ jobs:
             "$pkgDir\ar_hid_filter.inf",
             "$pkgDir\ar_hid_filter.cat"
           )
+
           if (Test-Path "driver/x64/Release/ar_hid_filter.pdb") {
             Copy-Item "driver/x64/Release/ar_hid_filter.pdb" "$pkgDir/"
             $ddfLines += "$pkgDir\ar_hid_filter.pdb"
@@ -95,15 +123,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "makecab failed with exit code $LASTEXITCODE" }
           "cab_ready=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-      - name: Cloud HSM EV Code Signing (SSL.com eSigner / DigiCert KeyLocker)
+      - name: Cloud HSM EV Code Signing
         shell: pwsh
         env:
           CLOUD_HSM_SIGN_CMD: ${{ secrets.CLOUD_HSM_SIGN_CMD }}
         run: |
-          # Example secret value for SSL.com eSigner or DigiCert smctl:
-          #   smctl sign --keypair-alias=$env:DIGICERT_ALIAS --input
-          ./scripts/sign-ev.ps1 -Path "release-artifacts/adaptive-runner-v4.exe"
           ./scripts/sign-ev.ps1 -Path "release-artifacts/ar-filter-installer.exe"
+
           if ("${{ steps.driver_build.outputs.cab_ready }}" -eq "true") {
             ./scripts/sign-ev.ps1 -Path "ar_drv_pkg/ar_hid_filter.sys"
             makecab /f driver.ddf
@@ -111,7 +137,7 @@ jobs:
             ./scripts/sign-ev.ps1 -Path "release-artifacts/ar_hid_filter.cab"
           }
 
-      - name: Submit EV-Signed CAB to Microsoft Hardware Dev Center API (Zero-Touch)
+      - name: Submit EV-Signed CAB to Microsoft Hardware Dev Center
         if: steps.driver_build.outputs.cab_ready == 'true'
         shell: pwsh
         env:
@@ -122,24 +148,30 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($env:ENTRA_CLIENT_ID) -or
               [string]::IsNullOrWhiteSpace($env:ENTRA_TENANT_ID) -or
               [string]::IsNullOrWhiteSpace($env:ENTRA_CLIENT_SECRET)) {
-            throw "ENTRA_TENANT_ID, ENTRA_CLIENT_ID, and ENTRA_CLIENT_SECRET are required for Microsoft attestation signing."
+            throw "ENTRA_TENANT_ID, ENTRA_CLIENT_ID, and ENTRA_CLIENT_SECRET are required."
           }
-          $fwVer = "${{ github.ref_name }}".TrimStart('v')
+
+          $fwVer = "${{ steps.tag.outputs.fwver }}"
           $signedZip = "release-artifacts/ar_hid_filter-microsoft-signed.zip"
+
           ./scripts/submit-hardware-signing.ps1 `
             -PackagePath "release-artifacts/ar_hid_filter.cab" `
-            -ProductName "adaptive-runner-v4-${{ github.ref_name }}" `
+            -ProductName "adaptive-runner-v4-${{ steps.tag.outputs.tag }}" `
             -FirmwareVersion $fwVer `
             -OutputZipPath $signedZip
+
           $extractDir = "release-artifacts/signed-driver"
           New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
           Expand-Archive -Path $signedZip -DestinationPath $extractDir -Force
+
           $signedSys = Get-ChildItem $extractDir -Recurse -File -Filter "ar_hid_filter.sys" | Select-Object -First 1
           $signedCatalog = Get-ChildItem $extractDir -Recurse -File -Filter "ar_hid_filter.cat" | Select-Object -First 1
           $signedInf = Get-ChildItem $extractDir -Recurse -File -Filter "ar_hid_filter.inf" | Select-Object -First 1
+
           if (-not $signedSys -or -not $signedCatalog -or -not $signedInf) {
             throw "Microsoft-signed package is missing ar_hid_filter.sys, ar_hid_filter.cat, or ar_hid_filter.inf."
           }
+
           foreach ($f in @($signedSys, $signedCatalog, $signedInf)) {
             Copy-Item $f.FullName "release-artifacts/$($f.Name)" -Force
             if ($f.Extension -in @(".sys", ".cat")) {
@@ -150,41 +182,49 @@ jobs:
             }
           }
 
-      - name: Build the one-click NSIS installer (app + KMDF driver)
+      - name: Build the one-click NSIS installer
         id: bundle_installer
         shell: pwsh
         env:
           CLOUD_HSM_SIGN_CMD: ${{ secrets.CLOUD_HSM_SIGN_CMD }}
         run: |
-          # Stage the Microsoft-signed driver payload + UpperFilters helper so the
-          # NSIS bundler can embed them (src-tauri/tauri.conf.json bundle.resources),
-          # then build the GPU-driver-style setup executable.
           ./scripts/stage-installer-package.ps1 `
             -DriverSourceDirs @("release-artifacts", "ar_drv_pkg", "driver/x64/Release/ar_hid_filter") `
             -InstallerExe "release-artifacts/ar-filter-installer.exe" `
             -Destination "src-tauri/driver-package" `
             -RequireSigned
+
           cargo install tauri-cli --locked --version "^2"
+
           Push-Location src-tauri
           cargo tauri build --bundles nsis
           Pop-Location
-          # The setup payload embeds target/release/adaptive-runner-v4.exe. Sign it and
-          # re-run the (now compile-no-op) build so the shipped installer carries an
-          # EV-signed app binary, not only an EV-signed outer shell.
+
           $appExe = Get-ChildItem -Path "src-tauri/target" -Recurse -Filter "adaptive-runner-v4.exe" -ErrorAction SilentlyContinue |
             Where-Object { $_.FullName -notmatch "[\\/]bundle[\\/]" } |
             Sort-Object LastWriteTime -Descending |
             Select-Object -First 1
-          if (-not $appExe) { throw "adaptive-runner-v4.exe not found under src-tauri/target; cannot sign the bundled app binary." }
+
+          if (-not $appExe) {
+            throw "adaptive-runner-v4.exe not found under src-tauri/target."
+          }
+
           ./scripts/sign-ev.ps1 -Path $appExe.FullName
+          Copy-Item -LiteralPath $appExe.FullName -Destination "release-artifacts/adaptive-runner-v4.exe" -Force
+
           Push-Location src-tauri
           cargo tauri build --bundles nsis
           Pop-Location
+
           $setup = Get-ChildItem -Path "src-tauri/target" -Recurse -Filter "*-setup.exe" -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending |
             Select-Object -First 1
-          if (-not $setup) { throw "NSIS setup.exe was not produced under src-tauri/target." }
-          $fwVer = "${{ github.ref_name }}".TrimStart('v')
+
+          if (-not $setup) {
+            throw "NSIS setup.exe was not produced."
+          }
+
+          $fwVer = "${{ steps.tag.outputs.fwver }}"
           $setupName = "Adaptive-Runner-v4-$fwVer-x64-setup.exe"
           Copy-Item -LiteralPath $setup.FullName -Destination "release-artifacts/$setupName" -Force
           "setup_exe=$setupName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -205,11 +245,10 @@ jobs:
               $hash = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower()
               "$hash  $($_.Name)"
             }
+
           $sums | Out-File -Encoding ascii -FilePath "release-artifacts/SHA256SUMS"
 
-      # Verify actions/attest-build-provenance commit SHA before pushing:
-      #   gh api repos/actions/attest-build-provenance/commits/v4.2.2 --jq .sha
-      - name: Attest Build Provenance (GitHub Native Attestation API)
+      - name: Attest Build Provenance
         id: attest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -217,8 +256,7 @@ jobs:
             release-artifacts/adaptive-runner-v4.exe
             release-artifacts/Adaptive-Runner-v4-*-x64-setup.exe
 
-      # OpenSSF Scorecard Signed-Releases compatibility (ossf/scorecard#4667)
-      - name: Publish GitHub Release with Signed Assets & in-toto Bundle
+      - name: Publish GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -227,5 +265,6 @@ jobs:
           if (-not [string]::IsNullOrWhiteSpace($bundlePath) -and (Test-Path $bundlePath)) {
             Copy-Item $bundlePath "release-artifacts/adaptive-runner-v4.intoto.jsonl"
           }
+
           $assets = @(Get-ChildItem "release-artifacts" -File | Select-Object -ExpandProperty FullName)
-          gh release create "${{ github.ref_name }}" @assets --generate-notes
+          gh release create "${{ steps.tag.outputs.tag }}" @assets --generate-notes
