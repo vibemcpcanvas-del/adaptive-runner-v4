@@ -482,6 +482,25 @@ ArControlEvtIoDeviceControl(
     size_t info = 0;
 
     switch (IoControlCode) {
+    case IOCTL_AR_GET_ARMED: {
+        PBOOLEAN armedOut = NULL;
+        if (OutputBufferLength < sizeof(BOOLEAN)) {
+            status = STATUS_BUFFER_TOO_SMALL;
+            break;
+        }
+        status = WdfRequestRetrieveOutputBuffer(Request, sizeof(BOOLEAN), (PVOID *)&armedOut, NULL);
+        if (!NT_SUCCESS(status)) {
+            break;
+        }
+
+        WdfSpinLockAcquire(g_StateLock);
+        *armedOut = g_IsArmed;
+        WdfSpinLockRelease(g_StateLock);
+        info = sizeof(BOOLEAN);
+        status = STATUS_SUCCESS;
+        break;
+    }
+
     case IOCTL_AR_SET_ARMED: {
         PBOOLEAN armedIn = NULL;
         if (InputBufferLength < sizeof(BOOLEAN)) {

@@ -579,6 +579,9 @@ mod tests {
         fn set_armed(&self, _armed: bool) -> Result<(), DriverError> {
             Ok(())
         }
+        fn get_armed(&self) -> Result<bool, DriverError> {
+            Ok(false)
+        }
         fn inject_keyboard(&self, packet: ArKeyPacket) -> Result<(), DriverError> {
             self.keys.lock().unwrap().push(packet);
             Ok(())

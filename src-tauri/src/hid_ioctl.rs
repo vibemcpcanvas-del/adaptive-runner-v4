@@ -19,14 +19,36 @@ const fn ctl_code(device_type: u32, function: u32, method: u32, access: u32) -> 
     (device_type << 16) | (access << 14) | (function << 2) | method
 }
 
-pub const IOCTL_AR_SET_ARMED: u32 =
-    ctl_code(FILE_DEVICE_AR_FILTER, 0x800, METHOD_BUFFERED, FILE_WRITE_ACCESS);
-pub const IOCTL_AR_INJECT_KEYBOARD: u32 =
-    ctl_code(FILE_DEVICE_AR_FILTER, 0x801, METHOD_BUFFERED, FILE_WRITE_ACCESS);
-pub const IOCTL_AR_INJECT_MOUSE: u32 =
-    ctl_code(FILE_DEVICE_AR_FILTER, 0x802, METHOD_BUFFERED, FILE_WRITE_ACCESS);
-pub const IOCTL_AR_WAIT_TRIGGER: u32 =
-    ctl_code(FILE_DEVICE_AR_FILTER, 0x803, METHOD_BUFFERED, FILE_READ_ACCESS);
+pub const IOCTL_AR_SET_ARMED: u32 = ctl_code(
+    FILE_DEVICE_AR_FILTER,
+    0x800,
+    METHOD_BUFFERED,
+    FILE_WRITE_ACCESS,
+);
+pub const IOCTL_AR_INJECT_KEYBOARD: u32 = ctl_code(
+    FILE_DEVICE_AR_FILTER,
+    0x801,
+    METHOD_BUFFERED,
+    FILE_WRITE_ACCESS,
+);
+pub const IOCTL_AR_INJECT_MOUSE: u32 = ctl_code(
+    FILE_DEVICE_AR_FILTER,
+    0x802,
+    METHOD_BUFFERED,
+    FILE_WRITE_ACCESS,
+);
+pub const IOCTL_AR_WAIT_TRIGGER: u32 = ctl_code(
+    FILE_DEVICE_AR_FILTER,
+    0x803,
+    METHOD_BUFFERED,
+    FILE_READ_ACCESS,
+);
+pub const IOCTL_AR_GET_ARMED: u32 = ctl_code(
+    FILE_DEVICE_AR_FILTER,
+    0x804,
+    METHOD_BUFFERED,
+    FILE_READ_ACCESS,
+);
 
 pub const AR_TRIGGER_CAPSLOCK: u32 = 1;
 pub const AR_TRIGGER_ESC_ABORT: u32 = 2;
@@ -81,6 +103,7 @@ pub enum DriverError {
 /// Pure transport trait allowing deterministic unit tests without any `SendInput` fallback.
 pub trait HidDriverTransport: Send + Sync {
     fn set_armed(&self, armed: bool) -> Result<(), DriverError>;
+    fn get_armed(&self) -> Result<bool, DriverError>;
     fn inject_keyboard(&self, packet: ArKeyPacket) -> Result<(), DriverError>;
     fn inject_mouse(&self, packet: ArMousePacket) -> Result<(), DriverError>;
     fn wait_trigger(&self) -> Result<KernelTrigger, DriverError>;
@@ -140,9 +163,7 @@ impl ArHidDriver {
     ) -> Result<(), DriverError> {
         use std::ffi::c_void;
         use std::mem::size_of;
-        use windows::Win32::Foundation::{
-            GetLastError, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED,
-        };
+        use windows::Win32::Foundation::{GetLastError, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED};
         use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
         use windows::Win32::System::IO::{DeviceIoControl, GetOverlappedResult, OVERLAPPED};
 
@@ -237,6 +258,12 @@ impl HidDriverTransport for ArHidDriver {
         self.send_overlapped_ioctl::<u8, u8>(IOCTL_AR_SET_ARMED, Some(&val), None)
     }
 
+    fn get_armed(&self) -> Result<bool, DriverError> {
+        let mut armed = 0u8;
+        self.send_overlapped_ioctl::<u8, u8>(IOCTL_AR_GET_ARMED, None, Some(&mut armed))?;
+        Ok(armed != 0)
+    }
+
     fn inject_keyboard(&self, packet: ArKeyPacket) -> Result<(), DriverError> {
         self.send_overlapped_ioctl::<ArKeyPacket, u8>(IOCTL_AR_INJECT_KEYBOARD, Some(&packet), None)
     }
@@ -247,7 +274,11 @@ impl HidDriverTransport for ArHidDriver {
 
     fn wait_trigger(&self) -> Result<KernelTrigger, DriverError> {
         let mut ev = ArTriggerEvent { event_code: 0 };
-        self.send_overlapped_ioctl::<u8, ArTriggerEvent>(IOCTL_AR_WAIT_TRIGGER, None, Some(&mut ev))?;
+        self.send_overlapped_ioctl::<u8, ArTriggerEvent>(
+            IOCTL_AR_WAIT_TRIGGER,
+            None,
+            Some(&mut ev),
+        )?;
         match ev.event_code {
             AR_TRIGGER_CAPSLOCK => Ok(KernelTrigger::CapsLockDown),
             AR_TRIGGER_ESC_ABORT => Ok(KernelTrigger::EscAbort),
@@ -282,6 +313,10 @@ impl HidDriverTransport for ArHidDriver {
         Err(DriverError::UnsupportedPlatform)
     }
 
+    fn get_armed(&self) -> Result<bool, DriverError> {
+        Err(DriverError::UnsupportedPlatform)
+    }
+
     fn inject_keyboard(&self, _packet: ArKeyPacket) -> Result<(), DriverError> {
         Err(DriverError::UnsupportedPlatform)
     }
@@ -308,6 +343,7 @@ mod tests {
         assert_eq!(IOCTL_AR_INJECT_KEYBOARD, 0x8000_A004);
         assert_eq!(IOCTL_AR_INJECT_MOUSE, 0x8000_A008);
         assert_eq!(IOCTL_AR_WAIT_TRIGGER, 0x8000_600C);
+        assert_eq!(IOCTL_AR_GET_ARMED, 0x8000_6010);
         assert_eq!(size_of::<ArKeyPacket>(), 4);
         assert_eq!(size_of::<ArMousePacket>(), 14);
         assert_eq!(size_of::<ArTriggerEvent>(), 4);

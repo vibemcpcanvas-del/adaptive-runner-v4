@@ -247,7 +247,40 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($env:ENTRA_CLIENT_ID) -or
               [string]::IsNullOrWhiteSpace($env:ENTRA_TENANT_ID) -or
               [string]::IsNullOrWhiteSpace($env:ENTRA_CLIENT_SECRET)) {
-            throw "ENTRA_TENANT_ID, ENTRA_CLIENT_ID, and ENTRA_CLIENT_SECRET are required for Microsoft attestation signing."
+            # Tester mode: no Entra/Partner Center secrets configured. Regenerate
+            # the catalog for the (fallback-signed) .sys, sign it, and repack the
+            # CAB so the tester driver package stays internally consistent.
+            Write-Warning "TESTER MODE: ENTRA secrets not set; skipping Microsoft attestation signing."
+            $inf2cat = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Tools\*\x64\inf2cat.exe" -ErrorAction SilentlyContinue |
+              Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+            if (-not $inf2cat) {
+              $inf2cat = Get-ChildItem "driver\packages\Microsoft.Windows.WDK.x64\*\tools\inf2cat.exe" -Recurse -ErrorAction SilentlyContinue |
+                Select-Object -First 1 -ExpandProperty FullName
+            }
+            if (-not $inf2cat) {
+              throw "inf2cat.exe not found; cannot regenerate catalog for tester mode."
+            }
+            & $inf2cat /driver:ar_drv_pkg
+            if ($LASTEXITCODE -ne 0) {
+              throw "inf2cat failed with exit code $LASTEXITCODE"
+            }
+            ./scripts/sign-ev.ps1 -Path "ar_drv_pkg/ar_hid_filter.cat"
+            foreach ($n in @("ar_hid_filter.sys", "ar_hid_filter.inf", "ar_hid_filter.cat")) {
+              Copy-Item "ar_drv_pkg\$n" "release-artifacts\$n" -Force
+            }
+            makecab /f driver.ddf
+            if ($LASTEXITCODE -ne 0) {
+              throw "makecab failed with exit code $LASTEXITCODE"
+            }
+            ./scripts/sign-ev.ps1 -Path "release-artifacts/ar_hid_filter.cab"
+            @(
+              "TESTER MODE RELEASE",
+              "This artifact was NOT Microsoft-attested and NOT EV-signed by a commercial CA.",
+              "Binaries were signed with an ephemeral self-signed CI certificate (see scripts/sign-ev.ps1).",
+              "Windows will not trust the driver until the tester certificate is trusted or test-signing is enabled.",
+              "Do not distribute as a production signed release."
+            ) | Out-File -Encoding utf8 -FilePath "release-artifacts/TESTER-MODE.txt"
+            return
           }
 
           $fwVer = "${{ steps.tag.outputs.fwver }}"

@@ -29,10 +29,19 @@ if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
     throw "Artifact to sign not found: $Path"
 }
 
+$script:TesterFallback = $false
+
 function Assert-EvAuthenticodeValid([string]$ArtifactPath) {
     $signature = Get-AuthenticodeSignature -LiteralPath $ArtifactPath
     if ($signature.Status -ne [System.Management.Automation.SignatureStatus]::Valid) {
         throw "Authenticode verification failed for ${ArtifactPath}: $($signature.Status)"
+    }
+    if ($script:TesterFallback) {
+        # Tester mode: ephemeral self-signed CI certificate. Its policy extension
+        # rendering is not guaranteed to carry the EV OID text, and the signature
+        # must not be represented as a real EV signature.
+        Write-Warning "TESTER MODE: $ArtifactPath signed with ephemeral self-signed CI certificate (not a real EV signature)."
+        return
     }
     $policyExtension = $signature.SignerCertificate.Extensions |
         Where-Object { $_.Oid.Value -eq "2.5.29.32" } |
@@ -67,7 +76,7 @@ if ([string]::IsNullOrWhiteSpace($signCmd)) {
             -CertStoreLocation "Cert:\CurrentUser\My" `
             -TextExtension @("2.5.29.32={text}2.23.140.1.3") `
             -NotAfter (Get-Date).AddDays(2)
-        $ephemeralCer = Join-Path $env:RUNNER_TEMP "ci-ev.cer"
+        $ephemeralCer = Join-Path $tempDir "ci-ev.cer"
         Export-Certificate -Cert $ephemeralCert -FilePath $ephemeralCer | Out-Null
         Import-Certificate -FilePath $ephemeralCer -CertStoreLocation "Cert:\LocalMachine\Root" | Out-Null
         Import-Certificate -FilePath $ephemeralCer -CertStoreLocation "Cert:\LocalMachine\TrustedPublisher" | Out-Null
@@ -82,7 +91,14 @@ if ([string]::IsNullOrWhiteSpace($signCmd)) {
     }
     # Example secret value for SSL.com eSigner or DigiCert smctl:
     #   smctl sign --keypair-alias=$env:DIGICERT_ALIAS --input
-    $signCmd = "& `"$signtoolExe`" sign /fd SHA256 /sha1 $thumbprint"
+    $script:TesterFallback = $true
+    & $signtoolExe sign /fd SHA256 /sha1 $thumbprint $Path
+    if ($LASTEXITCODE -ne 0) {
+        throw "Fallback signing failed for $Path with exit code $LASTEXITCODE"
+    }
+    Assert-EvAuthenticodeValid $Path
+    Write-Host "TESTER MODE signed and verified: $Path"
+    return
 }
 
 & pwsh -Command "$signCmd `"$Path`""
