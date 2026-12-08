@@ -24,8 +24,8 @@
 ; is invoked with `--quiet` so the wizard stays the only UI the user sees.
 
 !macro NSIS_HOOK_PREINSTALL
-  ; Nothing to do before file copy: the payload is copied into `$INSTDIR\driver`
-  ; and registered in NSIS_HOOK_POSTINSTALL.
+  ; Stop a running instance so upgrade installs cannot fail on locked binaries.
+  nsExec::ExecToLog "taskkill /IM adaptive-runner-v4.exe /F /T"
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
@@ -44,6 +44,8 @@
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  ; Stop a running instance so uninstall cannot fail on locked binaries.
+  nsExec::ExecToLog "taskkill /IM adaptive-runner-v4.exe /F /T"
   ; Remove only our own UpperFilters entries (third-party filters are preserved)
   ; and delete the staged driver package while the helper payload still exists.
   ClearErrors
