@@ -1,4 +1,4 @@
-name: Release
+name: Zero-Touch Release, Cloud Signing & Provenance
 
 on:
   pull_request:
@@ -11,7 +11,7 @@ permissions: {}
 
 jobs:
   release:
-    name: Build, Sign, Attest & Publish
+    name: Build, Cloud EV Sign, Partner Center Sign & Attest
     if: github.event.pull_request.merged == true
     runs-on: windows-latest
     permissions:
@@ -20,35 +20,135 @@ jobs:
       attestations: write
 
     steps:
-      - name: Checkout merged main branch
+      - name: Checkout merged commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Create next release tag
+      - name: Create or reuse release tag
         id: tag
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MERGE_COMMIT_SHA: ${{ github.event.pull_request.merge_commit_sha }}
         run: |
-          $tags = git tag --list "v4.*" --sort=-v:refname
+          $ErrorActionPreference = "Stop"
+          $repo = $env:GITHUB_REPOSITORY
+          $mergeSha = $env:MERGE_COMMIT_SHA
 
-          if ($tags.Count -eq 0) {
-            $nextTag = "v4.0.1"
-          } elseif ($tags[0] -match '^v4\.(\d+)\.(\d+)$') {
-            $nextTag = "v4.$($Matches[1]).$([int]$Matches[2] + 1)"
-          } else {
-            throw "Cannot determine the next version from tag: $tags[0]"
+          if ([string]::IsNullOrWhiteSpace($mergeSha)) {
+            throw "The merged pull request does not have a merge commit SHA."
           }
 
-          git tag $nextTag
-          git push origin $nextTag
+          function Get-TagTargetCommit {
+            param([Parameter(Mandatory = $true)][string]$TagName)
 
+            $refJson = gh api "repos/$repo/git/ref/tags/$TagName"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not read tag reference: $TagName"
+            }
+
+            $tagRef = $refJson | ConvertFrom-Json
+            $target = $tagRef.object
+
+            while ($target.type -eq "tag") {
+              $tagJson = gh api "repos/$repo/git/tags/$($target.sha)"
+              if ($LASTEXITCODE -ne 0) {
+                throw "Could not resolve annotated tag object for $TagName"
+              }
+
+              $tagObject = $tagJson | ConvertFrom-Json
+              $target = $tagObject.object
+            }
+
+            if ($target.type -eq "commit") {
+              return $target.sha
+            }
+
+            return $null
+          }
+
+          $tagRefs = @(
+            gh api --paginate "repos/$repo/git/matching-refs/tags/v4." --jq '.[].ref'
+          )
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not list existing v4 release tags."
+          }
+
+          $tags = @(
+            $tagRefs |
+              ForEach-Object { $_ -replace '^refs/tags/', '' } |
+              Where-Object { $_ -match '^v4\.\d+\.\d+$' }
+          )
+
+          # Reuse the tag if this workflow is rerun after a prior attempt created it.
+          $existingForCommit = @()
+          foreach ($candidate in $tags) {
+            $targetSha = Get-TagTargetCommit -TagName $candidate
+            if ($targetSha -eq $mergeSha) {
+              $existingForCommit += $candidate
+            }
+          }
+
+          if ($existingForCommit.Count -gt 0) {
+            $nextTag = $existingForCommit |
+              ForEach-Object {
+                if ($_ -match '^v4\.(\d+)\.(\d+)$') {
+                  [pscustomobject]@{
+                    Tag = $_
+                    Version = [version]"4.$($Matches[1]).$($Matches[2])"
+                  }
+                }
+              } |
+              Sort-Object Version -Descending |
+              Select-Object -First 1 -ExpandProperty Tag
+            Write-Host "Reusing release tag $nextTag for commit $mergeSha"
+          } else {
+            $versions = @(
+              $tags |
+                ForEach-Object {
+                  if ($_ -match '^v4\.(\d+)\.(\d+)$') {
+                    [pscustomobject]@{
+                      Tag = $_
+                      Version = [version]"4.$($Matches[1]).$($Matches[2])"
+                    }
+                  }
+                }
+            )
+
+            $latest = $versions |
+              Sort-Object Version -Descending |
+              Select-Object -First 1
+
+            if ($null -eq $latest) {
+              $nextTag = "v4.0.1"
+            } else {
+              $nextTag = "v4.$($latest.Version.Minor).$($latest.Version.Build + 1)"
+            }
+
+            $body = @{
+              ref = "refs/tags/$nextTag"
+              sha = $mergeSha
+            } | ConvertTo-Json -Compress
+
+            $body | gh api `
+              --method POST `
+              -H "Accept: application/vnd.github+json" `
+              "repos/$repo/git/refs" `
+              --input -
+
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not create release tag $nextTag"
+            }
+
+            Write-Host "Created release tag $nextTag for commit $mergeSha"
+          }
+
+          $fwVer = $nextTag.TrimStart('v')
           "tag=$nextTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "fwver=$($nextTag.TrimStart('v'))" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          Write-Host "Created release tag: $nextTag"
+          "fwver=$fwVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Run Rust FSM & Installer tests
         run: |
@@ -94,6 +194,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
           Copy-Item "driver/x64/Release/ar_hid_filter/ar_hid_filter.sys" "$pkgDir/"
           Copy-Item "driver/x64/Release/ar_hid_filter/ar_hid_filter.inf" "$pkgDir/"
+
           $catalogPath = "driver/x64/Release/ar_hid_filter/ar_hid_filter.cat"
           if (-not (Test-Path $catalogPath -PathType Leaf)) {
             throw "Inf2Cat did not generate the required ar_hid_filter.cat."
@@ -121,9 +222,10 @@ jobs:
           $ddfLines | Out-File -Encoding ascii -FilePath "driver.ddf"
           makecab /f driver.ddf
           if ($LASTEXITCODE -ne 0) { throw "makecab failed with exit code $LASTEXITCODE" }
+
           "cab_ready=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-      - name: Cloud HSM EV Code Signing
+      - name: Cloud HSM EV Code Signing (SSL.com eSigner / DigiCert KeyLocker)
         shell: pwsh
         env:
           CLOUD_HSM_SIGN_CMD: ${{ secrets.CLOUD_HSM_SIGN_CMD }}
@@ -133,11 +235,13 @@ jobs:
           if ("${{ steps.driver_build.outputs.cab_ready }}" -eq "true") {
             ./scripts/sign-ev.ps1 -Path "ar_drv_pkg/ar_hid_filter.sys"
             makecab /f driver.ddf
-            if ($LASTEXITCODE -ne 0) { throw "makecab failed after EV signing .sys with exit code $LASTEXITCODE" }
+            if ($LASTEXITCODE -ne 0) {
+              throw "makecab failed after EV signing .sys with exit code $LASTEXITCODE"
+            }
             ./scripts/sign-ev.ps1 -Path "release-artifacts/ar_hid_filter.cab"
           }
 
-      - name: Submit EV-Signed CAB to Microsoft Hardware Dev Center
+      - name: Submit EV-Signed CAB to Microsoft Hardware Dev Center API
         if: steps.driver_build.outputs.cab_ready == 'true'
         shell: pwsh
         env:
@@ -148,7 +252,7 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($env:ENTRA_CLIENT_ID) -or
               [string]::IsNullOrWhiteSpace($env:ENTRA_TENANT_ID) -or
               [string]::IsNullOrWhiteSpace($env:ENTRA_CLIENT_SECRET)) {
-            throw "ENTRA_TENANT_ID, ENTRA_CLIENT_ID, and ENTRA_CLIENT_SECRET are required."
+            throw "ENTRA_TENANT_ID, ENTRA_CLIENT_ID, and ENTRA_CLIENT_SECRET are required for Microsoft attestation signing."
           }
 
           $fwVer = "${{ steps.tag.outputs.fwver }}"
@@ -182,7 +286,7 @@ jobs:
             }
           }
 
-      - name: Build the one-click NSIS installer
+      - name: Build the one-click NSIS installer (app + KMDF driver)
         id: bundle_installer
         shell: pwsh
         env:
@@ -212,6 +316,7 @@ jobs:
           ./scripts/sign-ev.ps1 -Path $appExe.FullName
           Copy-Item -LiteralPath $appExe.FullName -Destination "release-artifacts/adaptive-runner-v4.exe" -Force
 
+          # Rebuild so the EV-signed app binary is included in the installer.
           Push-Location src-tauri
           cargo tauri build --bundles nsis
           Pop-Location
@@ -221,7 +326,7 @@ jobs:
             Select-Object -First 1
 
           if (-not $setup) {
-            throw "NSIS setup.exe was not produced."
+            throw "NSIS setup.exe was not produced under src-tauri/target."
           }
 
           $fwVer = "${{ steps.tag.outputs.fwver }}"
@@ -256,15 +361,30 @@ jobs:
             release-artifacts/adaptive-runner-v4.exe
             release-artifacts/Adaptive-Runner-v4-*-x64-setup.exe
 
-      - name: Publish GitHub Release
+      - name: Publish GitHub Release with Signed Assets & in-toto Bundle
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          $tagName = "${{ steps.tag.outputs.tag }}"
           $bundlePath = "${{ steps.attest.outputs.bundle-path }}"
+
           if (-not [string]::IsNullOrWhiteSpace($bundlePath) -and (Test-Path $bundlePath)) {
-            Copy-Item $bundlePath "release-artifacts/adaptive-runner-v4.intoto.jsonl"
+            Copy-Item $bundlePath "release-artifacts/adaptive-runner-v4.intoto.jsonl" -Force
           }
 
-          $assets = @(Get-ChildItem "release-artifacts" -File | Select-Object -ExpandProperty FullName)
-          gh release create "${{ steps.tag.outputs.tag }}" @assets --generate-notes
+          $assets = @(
+            Get-ChildItem "release-artifacts" -File |
+              Select-Object -ExpandProperty FullName
+          )
+
+          gh release view $tagName *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tagName @assets --clobber
+          } else {
+            gh release create $tagName @assets --generate-notes
+          }
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to publish GitHub Release $tagName."
+          }
