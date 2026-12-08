@@ -251,11 +251,11 @@ jobs:
             # the catalog for the (fallback-signed) .sys, sign it, and repack the
             # CAB so the tester driver package stays internally consistent.
             Write-Warning "TESTER MODE: ENTRA secrets not set; skipping Microsoft attestation signing."
-            $inf2cat = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Tools\*\x64\inf2cat.exe" -ErrorAction SilentlyContinue |
+            $inf2cat = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10" -Recurse -Filter "inf2cat.exe" -ErrorAction SilentlyContinue |
               Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
             if (-not $inf2cat) {
-              $inf2cat = Get-ChildItem "driver\packages\Microsoft.Windows.WDK.x64\*\tools\inf2cat.exe" -Recurse -ErrorAction SilentlyContinue |
-                Select-Object -First 1 -ExpandProperty FullName
+              $inf2cat = Get-ChildItem "driver\packages" -Recurse -Filter "inf2cat.exe" -ErrorAction SilentlyContinue |
+                Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
             }
             if (-not $inf2cat) {
               throw "inf2cat.exe not found; cannot regenerate catalog for tester mode."
