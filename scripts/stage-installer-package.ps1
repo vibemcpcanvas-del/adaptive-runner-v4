@@ -29,6 +29,8 @@ param(
     ),
     [string]$InstallerExe = "src-tauri/target/release/ar-filter-installer.exe",
     [string]$Destination = "src-tauri/driver-package",
+    [string]$HuntDataSource = "targets/maple-hunter",
+    [string]$HuntDestination = "src-tauri/hunt-data/targets/maple-hunter",
     [switch]$RequireSigned
 )
 
@@ -70,6 +72,22 @@ if ($RequireSigned) {
         }
     }
     Write-Host "Authenticode verification passed for ar_hid_filter.sys and ar_hid_filter.cat."
+}
+
+# Stage hunt data inside src-tauri so bundle.resources stays under one root.
+# (Referencing ../targets directly breaks Tauri NSIS resource layout.)
+if (-not (Test-Path -LiteralPath $HuntDataSource -PathType Container)) {
+    throw "Hunt data source '$HuntDataSource' not found. Run from the repository root."
+}
+foreach ($sub in @("profiles", "trees", "sequences", "fixtures")) {
+    $srcDir = Join-Path $HuntDataSource $sub
+    if (-not (Test-Path -LiteralPath $srcDir -PathType Container)) {
+        throw "Hunt data subdirectory '$srcDir' is missing; refusing to stage an incomplete bundle."
+    }
+    $dstDir = Join-Path $HuntDestination $sub
+    New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
+    Copy-Item -Path (Join-Path $srcDir "*") -Destination $dstDir -Recurse -Force
+    Write-Host "Staged hunt data $sub -> $dstDir"
 }
 
 Write-Host "Installer payload ready in ${Destination}:"

@@ -27,6 +27,7 @@ node_modules/
 dist/
 src-tauri/gen/
 src-tauri/driver-package/
+src-tauri/hunt-data/
 driver/packages/
 driver/x64/
 driver/ar_hid_filter/
