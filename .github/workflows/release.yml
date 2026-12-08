@@ -1,18 +1,14 @@
 name: Zero-Touch Release, Cloud Signing & Provenance
 
 on:
-  pull_request:
-    types:
-      - closed
-    branches:
-      - main
+  workflow_dispatch:
 
 permissions: {}
 
 jobs:
   release:
     name: Build, Cloud EV Sign, Partner Center Sign & Attest
-    if: github.event.pull_request.merged == true
+    if: github.ref == 'refs/heads/main'
     runs-on: windows-latest
     permissions:
       contents: write
@@ -20,10 +16,10 @@ jobs:
       attestations: write
 
     steps:
-      - name: Checkout merged commit
+      - name: Checkout selected main commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -32,14 +28,14 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MERGE_COMMIT_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          RELEASE_COMMIT_SHA: ${{ github.sha }}
         run: |
           $ErrorActionPreference = "Stop"
           $repo = $env:GITHUB_REPOSITORY
-          $mergeSha = $env:MERGE_COMMIT_SHA
+          $releaseSha = $env:RELEASE_COMMIT_SHA
 
-          if ([string]::IsNullOrWhiteSpace($mergeSha)) {
-            throw "The merged pull request does not have a merge commit SHA."
+          if ([string]::IsNullOrWhiteSpace($releaseSha)) {
+            throw "The selected release commit does not have a commit SHA."
           }
 
           function Get-TagTargetCommit {
@@ -83,11 +79,10 @@ jobs:
               Where-Object { $_ -match '^v4\.\d+\.\d+$' }
           )
 
-          # Reuse the tag if this workflow is rerun after a prior attempt created it.
           $existingForCommit = @()
           foreach ($candidate in $tags) {
             $targetSha = Get-TagTargetCommit -TagName $candidate
-            if ($targetSha -eq $mergeSha) {
+            if ($targetSha -eq $releaseSha) {
               $existingForCommit += $candidate
             }
           }
@@ -104,7 +99,7 @@ jobs:
               } |
               Sort-Object Version -Descending |
               Select-Object -First 1 -ExpandProperty Tag
-            Write-Host "Reusing release tag $nextTag for commit $mergeSha"
+            Write-Host "Reusing release tag $nextTag for commit $releaseSha"
           } else {
             $versions = @(
               $tags |
@@ -130,7 +125,7 @@ jobs:
 
             $body = @{
               ref = "refs/tags/$nextTag"
-              sha = $mergeSha
+              sha = $releaseSha
             } | ConvertTo-Json -Compress
 
             $body | gh api `
@@ -143,7 +138,7 @@ jobs:
               throw "Could not create release tag $nextTag"
             }
 
-            Write-Host "Created release tag $nextTag for commit $mergeSha"
+            Write-Host "Created release tag $nextTag for commit $releaseSha"
           }
 
           $fwVer = $nextTag.TrimStart('v')
@@ -316,7 +311,6 @@ jobs:
           ./scripts/sign-ev.ps1 -Path $appExe.FullName
           Copy-Item -LiteralPath $appExe.FullName -Destination "release-artifacts/adaptive-runner-v4.exe" -Force
 
-          # Rebuild so the EV-signed app binary is included in the installer.
           Push-Location src-tauri
           cargo tauri build --bundles nsis
           Pop-Location
@@ -355,7 +349,7 @@ jobs:
 
       - name: Attest Build Provenance
         id: attest
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2/2
         with:
           subject-path: |
             release-artifacts/adaptive-runner-v4.exe
@@ -380,7 +374,7 @@ jobs:
 
           gh release view $tagName *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tagName @assets --clobber
+            gh release upload $tagName --clobber @assets
           } else {
             gh release create $tagName @assets --generate-notes
           }
