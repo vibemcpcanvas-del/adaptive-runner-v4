@@ -3,99 +3,300 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Adaptive Runner v4</title>
+  <meta name="color-scheme" content="light" />
+  <title>Adaptive Runner</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">
-      <span class="title">adaptive-runner-v4</span>
-      <span id="state-pill" class="pill">S0DriverConnecting</span>
+    <div class="brand" aria-label="Adaptive Runner">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none"><path d="m6 3 12 9-6 1.5L9 19 6 3Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="m13 14 4 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </span>
+      <span class="brand-copy">
+        <span class="title">Adaptive Runner</span>
+        <span class="subtitle">Desktop automation, on your terms</span>
+      </span>
     </div>
-    <div class="badges">
-      <span id="kernel-badge" class="badge badge-warn">KERNEL DISCONNECTED</span>
-      <span id="armed-badge" class="badge badge-muted">DISARMED</span>
+    <div class="connection-status" id="kernel-badge" title="Kernel driver connection">
+      <span class="status-dot" aria-hidden="true"></span>
+      <span id="kernel-status-text">Checking driver…</span>
     </div>
   </header>
 
-  <div id="status-banner" class="banner hidden" role="status"></div>
+  <div id="status-banner" class="banner hidden" role="status" aria-live="polite">
+    <span id="status-message"></span>
+    <button id="btn-dismiss-banner" class="banner-close" type="button" aria-label="Dismiss notification">×</button>
+  </div>
 
-  <main class="grid">
-    <section class="card" id="panel-edit">
-      <h2>1. Sequence Intent &amp; Saved Library (S1–S3)</h2>
-      <div class="inline-row">
-        <select id="saved-select" aria-label="Saved sequences">
-          <option value="">-- Select Saved Sequence --</option>
-        </select>
-        <button id="btn-load-saved" type="button">Load (S1 → S4)</button>
-        <button id="btn-delete-saved" type="button" class="secondary">Delete</button>
+  <main class="app-shell">
+    <div class="page-heading">
+      <div>
+        <p class="eyebrow">YOUR AUTOMATION</p>
+        <h1 id="page-title" tabindex="-1">Let’s get something done.</h1>
+        <p id="page-subtitle" class="page-subtitle">Create a new automation or pick up one you’ve already saved.</p>
       </div>
-      <textarea
-        id="intent-input"
-        rows="4"
-        placeholder="id: portal-login&#10;name: Operator Login&#10;click 120,240,360,280 left&#10;type operator&#10;secret OPERATOR_PIN&#10;key ENTER"
-      ></textarea>
-      <div class="row">
-        <button id="btn-ai-map" type="button">Map Intent (S1 → S3)</button>
-        <button id="btn-reject" type="button" class="secondary">Reject (S3 → S1)</button>
-        <button id="btn-approve" type="button" class="primary">Approve (S3 → S4)</button>
+      <span id="flow-status" class="flow-status"><span class="status-dot"></span>Ready to create</span>
+    </div>
+
+    <nav class="progress-nav" aria-label="Automation setup progress">
+      <ol class="progress-list">
+        <li class="progress-step is-active" data-progress="create" aria-current="step">
+          <span class="step-number">1</span>
+          <span class="step-copy"><strong>Create</strong><small>Describe the task</small></span>
+        </li>
+        <li class="progress-line" aria-hidden="true"><span></span></li>
+        <li class="progress-step" data-progress="review">
+          <span class="step-number">2</span>
+          <span class="step-copy"><strong>Review</strong><small>Check every step</small></span>
+        </li>
+        <li class="progress-line" aria-hidden="true"><span></span></li>
+        <li class="progress-step" data-progress="target">
+          <span class="step-number">3</span>
+          <span class="step-copy"><strong>Target</strong><small>Choose a window</small></span>
+        </li>
+        <li class="progress-line" aria-hidden="true"><span></span></li>
+        <li class="progress-step" data-progress="run">
+          <span class="step-number">4</span>
+          <span class="step-copy"><strong>Run</strong><small>You stay in control</small></span>
+        </li>
+      </ol>
+    </nav>
+
+    <section id="view-create" class="workspace-view create-layout" aria-labelledby="create-title">
+      <div class="card editor-card">
+        <div class="section-heading">
+          <span class="section-icon violet" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M4 20h4L19 9l-4-4L4 16v4Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m13.5 6.5 4 4" stroke="currentColor" stroke-width="1.7"/></svg>
+          </span>
+          <div>
+            <h2 id="create-title">What would you like to automate?</h2>
+            <p>Add each action on a new line. You’ll review everything before anything runs.</p>
+          </div>
+        </div>
+
+        <form id="intent-form">
+          <label class="field-label" for="intent-input">Task steps</label>
+          <textarea
+            id="intent-input"
+            rows="9"
+            spellcheck="false"
+            placeholder="id: weekly-report&#10;name: Open my weekly report&#10;click 120,240,360,280 left&#10;type Weekly report&#10;key ENTER"
+            aria-describedby="intent-help"
+          ></textarea>
+          <div id="intent-help" class="editor-help">
+            <span>Supported: <code>click</code>, <code>type</code>, <code>secret</code>, <code>key</code>, <code>wait</code></span>
+            <button id="btn-example" type="button" class="text-button">Use an example</button>
+          </div>
+          <div class="form-footer">
+            <span class="privacy-note">
+              <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M6 9V6a4 4 0 0 1 8 0v3m-9 0h10v8H5V9Z" stroke="currentColor" stroke-width="1.5"/><path d="M10 12v2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+              Nothing runs until you approve it
+            </span>
+            <button id="btn-ai-map" type="submit" class="primary large">
+              <span>Create preview</span>
+              <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m7 4 6 6-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <aside class="card library-card" aria-labelledby="library-title">
+        <div class="library-heading">
+          <div>
+            <h2 id="library-title">Saved automations</h2>
+            <p id="saved-count">Your reusable routines</p>
+          </div>
+          <span class="library-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M6 3h12v18l-6-4-6 4V3Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+          </span>
+        </div>
+        <div id="saved-list" class="saved-list"></div>
+        <div id="saved-empty" class="empty-library">
+          <span class="empty-icon" aria-hidden="true">
+            <svg viewBox="0 0 32 32" fill="none"><path d="M7 5h13l5 5v17H7V5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M20 5v6h5M11 16h10M11 20h7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          </span>
+          <strong>No saved automations yet</strong>
+          <p>Approve and save your first task. It’ll appear here for next time.</p>
+        </div>
+        <div class="library-tip">
+          <span aria-hidden="true">✦</span>
+          <p><strong>A little time-saver</strong>Saved automations skip straight to review.</p>
+        </div>
+      </aside>
+    </section>
+
+    <section id="view-review" class="workspace-view hidden" aria-labelledby="review-title">
+      <div class="card review-card">
+        <div class="review-header">
+          <div class="section-heading">
+            <span class="section-icon violet" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none"><path d="m5 12 4 4L19 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.5"/></svg>
+            </span>
+            <div>
+              <div class="title-with-tag"><h2 id="review-title">Review your automation</h2><span id="review-tag" class="soft-tag">Draft</span></div>
+              <p id="seq-meta">Check each action before continuing.</p>
+            </div>
+          </div>
+          <span class="step-count" id="review-step-count">0 steps</span>
+        </div>
+
+        <div class="sequence-preview">
+          <div class="preview-label">ACTION SEQUENCE <span>Runs from top to bottom</span></div>
+          <ol id="step-list" class="steps"></ol>
+          <div id="steps-empty" class="steps-empty">Your action preview will appear here.</div>
+        </div>
+
+        <div id="missing-secrets-box" class="alert-box hidden" role="alert">
+          <span class="alert-icon" aria-hidden="true">!</span>
+          <div><strong>A credential needs your attention</strong><p id="missing-secrets-text"></p></div>
+          <button id="btn-fix-secrets" class="text-button" type="button">Add credential</button>
+        </div>
+
+        <details id="vault-details" class="vault-box">
+          <summary>
+            <span><span class="vault-lock" aria-hidden="true">⌁</span> Credentials &amp; secrets</span>
+            <span class="summary-meta">Protected by Windows <span class="summary-chevron">⌄</span></span>
+          </summary>
+          <div class="vault-content">
+            <p>Save only a reference in your automation. The actual value stays in Windows Credential Manager and is never shown in the preview.</p>
+            <div class="credential-fields">
+              <div class="field"><label for="secret-alias-input">Credential name</label><input id="secret-alias-input" type="text" placeholder="e.g. OPERATOR_PIN" autocomplete="off" /></div>
+              <div class="field"><label for="secret-value-input">Secret value</label><input id="secret-value-input" type="password" placeholder="Enter a secure value" autocomplete="new-password" /></div>
+            </div>
+            <div class="credential-actions">
+              <span>Stored on this device only</span>
+              <div class="row">
+                <button id="btn-delete-secret" type="button" class="text-danger">Remove</button>
+                <button id="btn-store-secret" type="button" class="secondary">Save credential</button>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <div class="action-bar">
+          <button id="btn-reject" type="button" class="secondary">
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m13 4-6 6 6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Back to edit
+          </button>
+          <div class="action-bar-right">
+            <span id="review-action-hint">Make sure everything looks right</span>
+            <button id="btn-approve" type="button" class="primary">Approve steps</button>
+            <button id="btn-save" type="button" class="primary hidden">Save &amp; choose target
+              <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m7 4 6 6-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+          </div>
+        </div>
       </div>
     </section>
 
-    <section class="card" id="panel-preview">
-      <h2>2. Visual Verification &amp; Keyring Vault (S4–S5)</h2>
-      <p id="seq-meta" class="hint">No sequence mapped. Secrets are strictly masked as <code>••••</code>.</p>
-      <ol id="step-list" class="steps"></ol>
-      <div id="missing-secrets-box" class="alert-box hidden"></div>
-
-      <div class="vault-box">
-        <div class="vault-header">Windows Credential Manager (<code>{{SECRET:ALIAS}}</code>)</div>
-        <div class="inline-row">
-          <input id="secret-alias-input" type="text" placeholder="ALIAS (OPERATOR_PIN)" />
-          <input id="secret-value-input" type="password" placeholder="Secret value" autocomplete="off" />
+    <section id="view-target" class="workspace-view hidden" aria-labelledby="target-title">
+      <div class="card focused-card">
+        <div class="section-heading">
+          <span class="section-icon blue" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none"><rect x="3" y="4" width="18" height="15" rx="2" stroke="currentColor" stroke-width="1.6"/><path d="M3 8h18M7 6h.01M10 6h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          </span>
+          <div><h2 id="target-title">Where should this automation run?</h2><p>Choose one visible app. Adaptive Runner will only work while that window is in focus.</p></div>
         </div>
-        <div class="row">
-          <button id="btn-store-secret" type="button">Store Secret</button>
-          <button id="btn-delete-secret" type="button" class="secondary">Remove</button>
-          <button id="btn-save" type="button" class="primary">Save &amp; Verify (S4 → S5)</button>
+
+        <div class="target-picker">
+          <label class="field-label" for="window-select">Application window</label>
+          <div class="window-picker-row">
+            <div class="select-wrap">
+              <span class="select-leading" aria-hidden="true">▣</span>
+              <select id="window-select"><option value="">Choose an open window…</option></select>
+            </div>
+            <button id="btn-refresh-windows" type="button" class="secondary icon-button" title="Refresh open windows" aria-label="Refresh open windows">
+              <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M16 7a6.5 6.5 0 1 0 .1 5.5M16 3v4h-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+          </div>
+          <p id="window-picker-help" class="field-help">Open the app you want to automate before choosing it here.</p>
+        </div>
+
+        <div id="selected-window" class="selected-window hidden">
+          <span class="app-tile" id="selected-window-icon" aria-hidden="true">A</span>
+          <div><strong id="selected-window-title"></strong><span id="selected-window-exe"></span></div>
+          <span class="selected-check" aria-hidden="true">✓</span>
+        </div>
+
+        <details class="advanced-target">
+          <summary>Enter a window manually <span>Advanced</span></summary>
+          <div class="inline-fields">
+            <div class="field field-hwnd"><label for="hwnd-input">Window handle (HWND)</label><input id="hwnd-input" type="text" placeholder="131284 or 0x200D4" inputmode="text" /></div>
+            <div class="field field-exe"><label for="exe-input">Executable path</label><input id="exe-input" type="text" placeholder="C:\Program Files\App\target.exe" /></div>
+          </div>
+        </details>
+
+        <div class="safety-note">
+          <svg viewBox="0 0 22 22" fill="none" aria-hidden="true"><path d="M11 2 19 5v6c0 4.5-3.5 7.5-8 9-4.5-1.5-8-4.5-8-9V5l8-3Z" stroke="currentColor" stroke-width="1.5"/><path d="m7.5 11 2.2 2.2 4.8-5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <div><strong>Locked to one window</strong><p>If focus moves to another app, the run stops and locks automatically.</p></div>
+        </div>
+
+        <div class="action-bar target-actions">
+          <span id="target-selection-hint">Select an application window to continue</span>
+          <button id="btn-lock-target" type="button" class="primary" disabled>Lock window &amp; continue
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m7 4 6 6-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
         </div>
       </div>
     </section>
 
-    <section class="card" id="panel-target">
-      <h2>3. Target Window Lock &amp; Arm (S5–S7)</h2>
-      <div class="field">
-        <label for="window-select">Select Visible Window (EnumWindows)</label>
-        <div class="inline-row">
-          <select id="window-select">
-            <option value="">-- Pick running window or enter manually --</option>
-          </select>
-          <button id="btn-refresh-windows" type="button">Refresh</button>
+    <section id="view-run" class="workspace-view hidden" aria-labelledby="run-title">
+      <div class="card focused-card run-card">
+        <div class="ready-hero">
+          <span class="ready-icon" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none"><path d="m8 16 5 5L24 9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+          <span class="eyebrow">SETUP COMPLETE</span>
+          <h2 id="run-title">You’re ready to run.</h2>
+          <p>Your steps and target window are locked. Start when you’re ready.</p>
+        </div>
+
+        <div class="run-summary">
+          <div><span>Automation</span><strong id="run-sequence-name">—</strong></div>
+          <span class="summary-divider" aria-hidden="true"></span>
+          <div><span>Target app</span><strong id="run-target-name">—</strong></div>
+          <span class="summary-status"><span class="status-dot"></span>Protected</span>
+        </div>
+
+        <ol class="run-instructions">
+          <li><span>1</span><div><strong>Minimize and arm</strong><p>Use the button below to safely move Adaptive Runner to the system tray.</p></div></li>
+          <li><span>2</span><div><strong>Bring your target app into focus</strong><p>Click inside the window you selected during setup.</p></div></li>
+          <li><span>3</span><div><strong>Press <kbd>Caps Lock</kbd> once to begin</strong><p>The automation runs only while the target window remains active.</p></div></li>
+        </ol>
+
+        <div class="stop-note"><kbd>Esc</kbd><span><strong>Stop at any time</strong>Press Esc for an immediate emergency stop.</span></div>
+
+        <div class="run-action">
+          <button id="btn-arm" type="button" class="primary large">
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M5 3h10v14H5V3ZM8 6h4M10 10v4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Minimize &amp; arm
+          </button>
+          <p>Then press Caps Lock in your target app</p>
         </div>
       </div>
-      <div class="inline-fields">
-        <div class="field field-hwnd">
-          <label for="hwnd-input">Target HWND</label>
-          <input id="hwnd-input" type="text" placeholder="131284 / 0x200D4" />
-        </div>
-        <div class="field field-exe">
-          <label for="exe-input">Target Executable Path</label>
-          <input id="exe-input" type="text" placeholder="C:\Program Files\App\target.exe" />
-        </div>
-      </div>
-      <label class="checkbox">
-        <input id="target-confirm" type="checkbox" />
-        <span>Lock target HWND in authority_guard.rs (S5 → S6)</span>
-      </label>
-      <p class="hint">Click window <strong>X</strong> in S6 to minimize to tray and arm filter (→ S7). Press <code>CapsLock</code> in target to run (S8), or <code>ESC</code> to abort (S9).</p>
     </section>
 
-    <section class="card" id="panel-error">
-      <h2>4. Execution / Lock &amp; Recovery (S8–S9)</h2>
-      <p id="error-text" class="hint">No active error.</p>
-      <button id="btn-unlock" type="button" class="danger">Unlock &amp; Reset to S1 (S9 → S1)</button>
-      <p class="hint">Hardware emergency abort (<code>ESC</code>) and focus-loss locks clear volatile secrets automatically and require explicit operator unlock.</p>
+    <section id="view-error" class="workspace-view hidden" aria-labelledby="error-title">
+      <div class="card focused-card recovery-card">
+        <span class="recovery-icon" aria-hidden="true"><svg viewBox="0 0 28 28" fill="none"><path d="M14 8v7m0 4h.01" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="14" cy="14" r="11" stroke="currentColor" stroke-width="1.7"/></svg></span>
+        <p class="eyebrow">SAFETY LOCK ACTIVE</p>
+        <h2 id="error-title">The automation has stopped safely.</h2>
+        <p id="error-text">No input is being sent. Unlock to return to setup.</p>
+        <div class="recovery-help"><strong>What happens next?</strong><p>Your saved automations and stored credentials are safe. Review the reason above, then unlock when you’re ready to start again.</p></div>
+        <button id="btn-unlock" type="button" class="primary large">Return to setup</button>
+      </div>
     </section>
+
+    <footer class="app-footer">
+      <span><svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 1.5 13.5 4v4c0 3-2.4 5.2-5.5 6.5C4.9 13.2 2.5 11 2.5 8V4L8 1.5Z" stroke="currentColor" stroke-width="1.2"/><path d="m5.5 8 1.6 1.6L10.8 6" stroke="currentColor" stroke-width="1.2"/></svg>Local, private, and always under your control</span>
+      <details id="diagnostics">
+        <summary>Diagnostics</summary>
+        <div class="diagnostic-content">
+          <span>Engine state <code id="state-pill">S0DriverConnecting</code></span>
+          <span>Driver <code id="diagnostic-driver">Checking</code></span>
+          <span>Input <code id="armed-badge">Disarmed</code></span>
+        </div>
+      </details>
+    </footer>
   </main>
 
   <script src="app.js"></script>

@@ -1,45 +1,114 @@
 const invoke = window.__TAURI__?.core?.invoke;
 const listen = window.__TAURI__?.event?.listen;
 
+const $ = (id) => document.getElementById(id);
 const els = {
-  statePill: document.getElementById("state-pill"),
-  kernelBadge: document.getElementById("kernel-badge"),
-  armedBadge: document.getElementById("armed-badge"),
-  statusBanner: document.getElementById("status-banner"),
-  savedSelect: document.getElementById("saved-select"),
-  btnLoadSaved: document.getElementById("btn-load-saved"),
-  btnDeleteSaved: document.getElementById("btn-delete-saved"),
-  intentInput: document.getElementById("intent-input"),
-  seqMeta: document.getElementById("seq-meta"),
-  stepList: document.getElementById("step-list"),
-  missingSecretsBox: document.getElementById("missing-secrets-box"),
-  secretAliasInput: document.getElementById("secret-alias-input"),
-  secretValueInput: document.getElementById("secret-value-input"),
-  btnStoreSecret: document.getElementById("btn-store-secret"),
-  btnDeleteSecret: document.getElementById("btn-delete-secret"),
-  windowSelect: document.getElementById("window-select"),
-  btnRefreshWindows: document.getElementById("btn-refresh-windows"),
-  hwndInput: document.getElementById("hwnd-input"),
-  exeInput: document.getElementById("exe-input"),
-  targetConfirm: document.getElementById("target-confirm"),
-  errorText: document.getElementById("error-text"),
-  btnAiMap: document.getElementById("btn-ai-map"),
-  btnReject: document.getElementById("btn-reject"),
-  btnApprove: document.getElementById("btn-approve"),
-  btnSave: document.getElementById("btn-save"),
-  btnUnlock: document.getElementById("btn-unlock"),
+  statePill: $("state-pill"),
+  kernelBadge: $("kernel-badge"),
+  kernelStatusText: $("kernel-status-text"),
+  diagnosticDriver: $("diagnostic-driver"),
+  armedBadge: $("armed-badge"),
+  flowStatus: $("flow-status"),
+  pageTitle: $("page-title"),
+  pageSubtitle: $("page-subtitle"),
+  progressNav: document.querySelector(".progress-nav"),
+  statusBanner: $("status-banner"),
+  statusMessage: $("status-message"),
+  btnDismissBanner: $("btn-dismiss-banner"),
+  intentForm: $("intent-form"),
+  intentInput: $("intent-input"),
+  btnExample: $("btn-example"),
+  savedList: $("saved-list"),
+  savedEmpty: $("saved-empty"),
+  savedCount: $("saved-count"),
+  seqMeta: $("seq-meta"),
+  reviewTag: $("review-tag"),
+  reviewStepCount: $("review-step-count"),
+  stepList: $("step-list"),
+  stepsEmpty: $("steps-empty"),
+  missingSecretsBox: $("missing-secrets-box"),
+  missingSecretsText: $("missing-secrets-text"),
+  btnFixSecrets: $("btn-fix-secrets"),
+  vaultDetails: $("vault-details"),
+  secretAliasInput: $("secret-alias-input"),
+  secretValueInput: $("secret-value-input"),
+  btnStoreSecret: $("btn-store-secret"),
+  btnDeleteSecret: $("btn-delete-secret"),
+  windowSelect: $("window-select"),
+  btnRefreshWindows: $("btn-refresh-windows"),
+  selectedWindow: $("selected-window"),
+  selectedWindowIcon: $("selected-window-icon"),
+  selectedWindowTitle: $("selected-window-title"),
+  selectedWindowExe: $("selected-window-exe"),
+  hwndInput: $("hwnd-input"),
+  exeInput: $("exe-input"),
+  targetSelectionHint: $("target-selection-hint"),
+  btnLockTarget: $("btn-lock-target"),
+  runSequenceName: $("run-sequence-name"),
+  runTargetName: $("run-target-name"),
+  runTitle: $("run-title"),
+  errorText: $("error-text"),
+  btnAiMap: $("btn-ai-map"),
+  btnReject: $("btn-reject"),
+  btnApprove: $("btn-approve"),
+  reviewActionHint: $("review-action-hint"),
+  btnSave: $("btn-save"),
+  btnArm: $("btn-arm"),
+  btnUnlock: $("btn-unlock"),
+};
+
+const views = {
+  create: $("view-create"),
+  review: $("view-review"),
+  target: $("view-target"),
+  run: $("view-run"),
+  error: $("view-error"),
+};
+
+const exampleIntent = `id: portal-login
+name: Operator login
+click 120,240,360,280 left
+type operator
+secret OPERATOR_PIN
+key ENTER`;
+
+const keyNames = {
+  "0X01": "Escape",
+  "0X0E": "Backspace",
+  "0X0F": "Tab",
+  "0X1C": "Enter",
+  "0X39": "Space",
+  "0X3A": "Caps Lock",
+};
+
+const recoveryMessages = {
+  DriverConnectFailed: "The input driver couldn’t be reached. Make sure it is installed and running, then try unlocking again.",
+  NonAdminPrivilege: "Adaptive Runner needs administrator permission to connect to the input driver. Restart the app as administrator, then try again.",
+  PhysicalEscAbort: "You pressed Esc, so the emergency stop ended the run. No further input is being sent.",
+  FocusLost: "The target app lost focus, so the run stopped to protect your other windows. Return to the target and set up again when ready.",
+  IoctlFailure: "The connection to the input driver was interrupted. Check the driver connection before starting again.",
+  ImeBlocked: "The target app’s input mode could not be verified. Switch to an English keyboard layout, then try again.",
 };
 
 let windowCache = [];
+let currentSnap = null;
+let renderedGroup = null;
+let bannerTimer = null;
+let commandPending = false;
 
 function setBanner(message, kind = "info") {
+  window.clearTimeout(bannerTimer);
   if (!message) {
-    els.statusBanner.textContent = "";
+    els.statusMessage.textContent = "";
     els.statusBanner.className = "banner hidden";
     return;
   }
-  els.statusBanner.textContent = message;
-  els.statusBanner.className = `banner banner-${kind}`;
+  els.statusMessage.textContent = message;
+  els.statusBanner.className = `banner${kind === "error" ? " banner-error" : ""}`;
+  els.statusBanner.setAttribute("role", kind === "error" ? "alert" : "status");
+  if (kind !== "error") {
+    bannerTimer = window.setTimeout(() => setBanner(""), 4500);
+  }
 }
 
 function parseHwnd(raw) {
@@ -48,224 +117,438 @@ function parseHwnd(raw) {
   if (/^0x[0-9a-f]+$/i.test(clean)) {
     return Number.parseInt(clean.slice(2), 16) || 0;
   }
+  if (!/^\d+$/.test(clean)) return 0;
   return Number.parseInt(clean, 10) || 0;
 }
 
-function renderSavedOptions(saved) {
-  const current = els.savedSelect.value;
-  els.savedSelect.innerHTML = '<option value="">-- Select Saved Sequence --</option>';
-  for (const item of saved || []) {
-    const opt = document.createElement("option");
-    opt.value = item.id;
-    opt.textContent = `${item.name} (${item.id}, ${item.step_count} steps)`;
-    els.savedSelect.appendChild(opt);
+function exeName(path = "") {
+  return path.split(/[/\\]/).pop() || path;
+}
+
+function stateGroup(state) {
+  if (state === "S9ErrorLocked") return "error";
+  if (["S3DraftReview", "S4ApprovedVisualCheck"].includes(state)) return "review";
+  if (state === "S5SequenceSaved") return "target";
+  if (["S6TargetLocked", "S7ArmedTray", "S8RealtimeMotorLoop"].includes(state)) return "run";
+  return "create";
+}
+
+function renderProgress(group) {
+  const order = ["create", "review", "target", "run"];
+  const activeIndex = order.indexOf(group);
+  document.querySelectorAll("[data-progress]").forEach((item) => {
+    const index = order.indexOf(item.dataset.progress);
+    item.classList.toggle("is-active", index === activeIndex);
+    item.classList.toggle("is-complete", activeIndex > index);
+    if (index === activeIndex) item.setAttribute("aria-current", "step");
+    else item.removeAttribute("aria-current");
+    item.querySelector(".step-number").textContent = activeIndex > index ? "✓" : String(index + 1);
+  });
+  document.querySelectorAll(".progress-line").forEach((line, index) => {
+    line.classList.toggle("is-complete", activeIndex > index);
+  });
+}
+
+function renderHeading(group, snap) {
+  const headings = {
+    create: ["Let’s get something done.", "Create a new automation or pick up one you’ve already saved.", "Ready to create"],
+    review: ["A quick check, then you’re set.", "Review exactly what will happen before saving your automation.", "Review in progress"],
+    target: ["One app. One clear target.", "Choose where your automation is allowed to run.", "Choose a target"],
+    run: ["All set. You’re in control.", "Your automation is ready when you are.", "Ready to run"],
+    error: ["Stopped for your safety.", "Nothing will run again until you explicitly unlock the app.", "Needs attention"],
+  };
+  const [title, subtitle, status] = headings[group];
+  els.pageTitle.textContent = title;
+  els.pageSubtitle.textContent = subtitle;
+  els.flowStatus.textContent = status;
+  const dot = document.createElement("span");
+  dot.className = "status-dot";
+  els.flowStatus.prepend(dot);
+  els.flowStatus.className = `flow-status${snap.is_armed || group === "run" ? " is-ready" : group === "error" ? " is-warning" : ""}`;
+}
+
+function describeStep(line) {
+  if (line === "TYPE ••••") {
+    return { icon: "●", title: "Enter credential", detail: "Secure value from Windows Credential Manager" };
   }
-  if (current && [...els.savedSelect.options].some((o) => o.value === current)) {
-    els.savedSelect.value = current;
+  let match = line.match(/^TYPE "([\s\S]*)"$/);
+  if (match) return { icon: "T", title: "Type text", detail: match[1] };
+
+  match = line.match(/^KEY (0x[0-9A-F]+)$/i);
+  if (match) {
+    const code = match[1].toUpperCase();
+    return { icon: "⌨", title: `Press ${keyNames[code] || "key"}`, detail: keyNames[code] ? "Keyboard input" : `Scan code ${match[1]}` };
+  }
+
+  match = line.match(/^CLICK (Left|Right) \[(-?\d+), (-?\d+), (-?\d+), (-?\d+)\]$/i);
+  if (match) {
+    return {
+      icon: "↖",
+      title: `${match[1].toLowerCase() === "left" ? "Left" : "Right"} click`,
+      detail: `Inside the selected area (${match[2]}, ${match[3]}) – (${match[4]}, ${match[5]})`,
+    };
+  }
+
+  match = line.match(/^WAIT (\d+)ms$/);
+  if (match) {
+    const duration = Number(match[1]);
+    return { icon: "◷", title: "Wait", detail: duration >= 1000 ? `${(duration / 1000).toLocaleString()} seconds` : `${match[1]} milliseconds` };
+  }
+  return { icon: "→", title: "Run action", detail: line };
+}
+
+function renderSteps(steps) {
+  els.stepList.replaceChildren();
+  els.stepsEmpty.classList.toggle("hidden", steps.length > 0);
+  for (const line of steps) {
+    const action = describeStep(line);
+    const li = document.createElement("li");
+    const icon = document.createElement("span");
+    icon.className = "action-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.textContent = action.icon;
+    const copy = document.createElement("div");
+    copy.className = "action-copy";
+    const title = document.createElement("strong");
+    title.textContent = action.title;
+    const detail = document.createElement("span");
+    detail.textContent = action.detail;
+    copy.append(title, detail);
+    li.append(icon, copy);
+    els.stepList.appendChild(li);
+  }
+  els.reviewStepCount.textContent = `${steps.length} ${steps.length === 1 ? "step" : "steps"}`;
+}
+
+function renderLibrary(saved) {
+  const sequences = saved || [];
+  els.savedList.replaceChildren();
+  els.savedEmpty.classList.toggle("hidden", sequences.length > 0);
+  els.savedList.classList.toggle("hidden", sequences.length === 0);
+  els.savedCount.textContent = sequences.length
+    ? `${sequences.length} ${sequences.length === 1 ? "automation" : "automations"} ready to use`
+    : "Your reusable routines";
+
+  for (const item of sequences) {
+    const row = document.createElement("div");
+    row.className = "saved-item";
+
+    const load = document.createElement("button");
+    load.type = "button";
+    load.className = "saved-item-main";
+    load.dataset.loadSaved = item.id;
+    load.title = `Open ${item.name}`;
+    const name = document.createElement("strong");
+    name.textContent = item.name;
+    const meta = document.createElement("span");
+    meta.textContent = `${item.step_count} ${item.step_count === 1 ? "step" : "steps"} · Click to open`;
+    load.append(name, meta);
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "saved-delete";
+    remove.dataset.deleteSaved = item.id;
+    remove.dataset.savedName = item.name;
+    remove.title = `Delete ${item.name}`;
+    remove.setAttribute("aria-label", `Delete ${item.name}`);
+    remove.innerHTML = '<svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 6h12M8 6V3h4v3m-7 0 1 11h8l1-11M8.5 9v5m3-5v5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    row.append(load, remove);
+    els.savedList.appendChild(row);
   }
 }
 
+function updateTargetSummary() {
+  const hwnd = parseHwnd(els.hwndInput.value);
+  const path = els.exeInput.value.trim();
+  const selected = windowCache.find((w) => String(w.hwnd) === els.windowSelect.value);
+  const valid = hwnd !== 0 && path.length > 0;
+  els.selectedWindow.classList.toggle("hidden", !valid);
+  els.btnLockTarget.disabled = commandPending || currentSnap?.state !== "S5SequenceSaved" || !valid;
+  els.targetSelectionHint.textContent = valid ? "This window will be your only allowed target" : "Select an application window to continue";
+  if (!valid) return;
+
+  els.selectedWindowTitle.textContent = selected?.title || "Manually selected window";
+  els.selectedWindowExe.textContent = `${exeName(path)} · HWND ${hwnd}`;
+  els.selectedWindowIcon.textContent = (exeName(path).charAt(0) || "A").toUpperCase();
+}
+
 function render(snap) {
+  if (!snap) return;
+  currentSnap = snap;
+  const group = stateGroup(snap.state);
+  const isIdle = snap.state === "S1IdleEditing";
+  const isMapping = snap.state === "S2AiMapping";
+  const isReview = snap.state === "S3DraftReview";
+  const isApproved = snap.state === "S4ApprovedVisualCheck";
+  const isLocked = snap.state === "S6TargetLocked";
+
+  for (const [name, view] of Object.entries(views)) view.classList.toggle("hidden", name !== group);
+  els.progressNav.classList.toggle("hidden", group === "error");
+  renderProgress(group);
+  renderHeading(group, snap);
+  if (renderedGroup !== null && renderedGroup !== group) {
+    els.pageTitle.focus({ preventScroll: true });
+  }
+  renderedGroup = group;
+
   els.statePill.textContent = snap.state;
-  els.statePill.className =
-    snap.state === "S9ErrorLocked"
-      ? "pill pill-danger"
-      : snap.state === "S7ArmedTray" || snap.state === "S8RealtimeMotorLoop"
-        ? "pill pill-ok"
-        : "pill";
+  els.kernelStatusText.textContent = snap.kernel_ready ? "Driver connected" : "Driver unavailable";
+  els.kernelBadge.className = `connection-status ${snap.kernel_ready ? "is-connected" : "is-disconnected"}`;
+  els.diagnosticDriver.textContent = snap.kernel_ready ? "Connected" : "Disconnected";
+  els.armedBadge.textContent = snap.state === "S8RealtimeMotorLoop" ? "Running" : snap.is_armed ? "Armed" : "Disarmed";
 
-  els.kernelBadge.textContent = snap.kernel_ready ? "KERNEL READY" : "KERNEL DISCONNECTED";
-  els.kernelBadge.className = snap.kernel_ready ? "badge badge-ok" : "badge badge-warn";
-
-  if (snap.state === "S8RealtimeMotorLoop") {
-    els.armedBadge.textContent = "EXECUTING (S8)";
-    els.armedBadge.className = "badge badge-ok";
-  } else {
-    els.armedBadge.textContent = snap.is_armed ? "ARMED (TRAY)" : "DISARMED";
-    els.armedBadge.className = snap.is_armed ? "badge badge-ok" : "badge badge-muted";
-  }
-
+  const steps = snap.masked_steps || [];
+  renderSteps(steps);
   els.seqMeta.textContent = snap.sequence_id
-    ? `${snap.sequence_name || snap.sequence_id} (${snap.sequence_id}) — Secrets masked as ••••`
-    : "No sequence mapped. Secrets are strictly masked as ••••.";
-
-  els.stepList.innerHTML = "";
-  for (const line of snap.masked_steps || []) {
-    const li = document.createElement("li");
-    li.textContent = line;
-    els.stepList.appendChild(li);
-  }
+    ? `${snap.sequence_name || snap.sequence_id} · Secrets always appear masked`
+    : "Check each action before continuing.";
+  els.reviewTag.textContent = isApproved ? "Approved" : "Draft";
+  els.btnApprove.classList.toggle("hidden", !isReview);
+  els.btnSave.classList.toggle("hidden", !isApproved);
+  els.btnReject.classList.toggle("hidden", !isReview);
+  els.reviewActionHint.textContent = isApproved
+    ? "We’ll save the steps, never your secret values"
+    : "Make sure everything looks right";
 
   const missing = snap.missing_secret_aliases || [];
+  els.missingSecretsBox.classList.toggle("hidden", missing.length === 0 || !isApproved);
   if (missing.length > 0) {
-    els.missingSecretsBox.textContent = `Missing in Windows Credential Manager: ${missing.join(", ")}`;
-    els.missingSecretsBox.className = "alert-box";
-    if (!els.secretAliasInput.value.trim()) {
-      els.secretAliasInput.value = missing[0];
-    }
-  } else {
-    els.missingSecretsBox.textContent = "";
-    els.missingSecretsBox.className = "alert-box hidden";
+    els.missingSecretsText.textContent = `Add ${missing.join(", ")} to Windows Credential Manager before saving.`;
+    if (!els.secretAliasInput.value.trim()) els.secretAliasInput.value = missing[0];
+    if (isApproved) els.vaultDetails.open = true;
   }
 
-  renderSavedOptions(snap.saved_sequences);
+  renderLibrary(snap.saved_sequences);
 
   if (snap.locked_target) {
     els.hwndInput.value = String(snap.locked_target.hwnd);
     els.exeInput.value = snap.locked_target.exe_path;
   }
 
-  els.errorText.textContent = snap.last_error
-    ? `Locked (${snap.last_error})`
-    : "No active error.";
-  els.errorText.className = snap.last_error ? "hint error-active" : "hint";
+  els.runSequenceName.textContent = snap.sequence_name || snap.sequence_id || "—";
+  els.runTargetName.textContent = snap.locked_target ? exeName(snap.locked_target.exe_path) : "—";
+  els.errorText.textContent = recoveryMessages[snap.last_error] || "No input is being sent. Unlock to return to setup.";
 
-  const isIdle = snap.state === "S1IdleEditing";
-  const isReview = snap.state === "S3DraftReview";
-  const isApproved = snap.state === "S4ApprovedVisualCheck";
-  const isSaved = snap.state === "S5SequenceSaved";
-  const isLocked =
-    snap.state === "S6TargetLocked" ||
-    snap.state === "S7ArmedTray" ||
-    snap.state === "S8RealtimeMotorLoop";
+  els.btnAiMap.disabled = commandPending || !isIdle || isMapping;
+  els.btnAiMap.querySelector("span").textContent = isMapping ? "Creating preview…" : "Create preview";
+  els.intentInput.disabled = !isIdle;
+  els.btnExample.disabled = !isIdle;
+  els.btnReject.disabled = commandPending || !isReview;
+  els.btnApprove.disabled = commandPending || !isReview;
+  els.btnSave.disabled = commandPending || !isApproved || missing.length > 0;
+  els.btnArm.disabled = commandPending || !isLocked;
+  els.btnUnlock.disabled = commandPending || snap.state !== "S9ErrorLocked";
 
-  els.btnAiMap.disabled = !isIdle;
-  els.btnLoadSaved.disabled = !isIdle;
-  els.btnDeleteSaved.disabled = !isIdle;
-  els.btnReject.disabled = !isReview;
-  els.btnApprove.disabled = !isReview;
-  els.btnSave.disabled = !isApproved;
-  els.targetConfirm.disabled = !isSaved;
-  els.targetConfirm.checked = isLocked;
-  els.btnUnlock.disabled = snap.state !== "S9ErrorLocked";
+  if (snap.state === "S8RealtimeMotorLoop") {
+    els.runTitle.textContent = "Your automation is running.";
+  } else if (snap.state === "S7ArmedTray") {
+    els.runTitle.textContent = "Adaptive Runner is armed.";
+  } else {
+    els.runTitle.textContent = "You’re ready to run.";
+  }
+
+  updateTargetSummary();
 }
 
-async function runCommand(cmd, args = {}, successMsg = "") {
-  if (!invoke) return;
+function setBusy(button, busy) {
+  if (!button) return;
+  if (busy) button.setAttribute("aria-busy", "true");
+  else button.removeAttribute("aria-busy");
+}
+
+async function runCommand(cmd, args = {}, successMsg = "", button = null) {
+  if (!invoke) {
+    setBanner("Open Adaptive Runner in the desktop app to use this action.", "error");
+    return null;
+  }
+  if (commandPending) return null;
+  commandPending = true;
+  setBusy(button, true);
+  if (button) button.disabled = true;
   try {
     const snap = await invoke(cmd, args);
     render(snap);
-    setBanner(successMsg, "ok");
+    if (successMsg) setBanner(successMsg);
     return snap;
   } catch (err) {
     setBanner(String(err), "error");
     return null;
+  } finally {
+    commandPending = false;
+    setBusy(button, false);
+    render(currentSnap);
   }
 }
 
 async function refreshWindows() {
-  if (!invoke) return;
+  if (!invoke || commandPending) return;
+  els.btnRefreshWindows.setAttribute("aria-busy", "true");
+  els.btnRefreshWindows.disabled = true;
   try {
     windowCache = (await invoke("list_windows")) || [];
-    els.windowSelect.innerHTML =
-      '<option value="">-- Pick running window or enter manually --</option>';
+    const selectedValue = els.windowSelect.value;
+    els.windowSelect.innerHTML = '<option value="">Choose an open window…</option>';
     for (const w of windowCache) {
-      const exeName = w.exe_path.split(/[/\\]/).pop() || w.exe_path;
       const opt = document.createElement("option");
       opt.value = String(w.hwnd);
-      opt.textContent = `${w.title} [${exeName}] (${w.hwnd})`;
+      opt.textContent = `${w.title || "Untitled window"} — ${exeName(w.exe_path)}`;
+      els.windowSelect.appendChild(opt);
+    }
+    if (windowCache.some((w) => String(w.hwnd) === selectedValue)) els.windowSelect.value = selectedValue;
+    if (windowCache.length === 0) {
+      const opt = document.createElement("option");
+      opt.disabled = true;
+      opt.textContent = "No visible windows found";
       els.windowSelect.appendChild(opt);
     }
   } catch (err) {
-    setBanner(`Window enumeration failed: ${err}`, "error");
+    setBanner(`We couldn’t list your open windows. ${String(err)}`, "error");
+  } finally {
+    els.btnRefreshWindows.removeAttribute("aria-busy");
+    els.btnRefreshWindows.disabled = false;
   }
 }
 
-els.btnAiMap.addEventListener("click", () => {
-  runCommand("map_intent_draft", { rawIntent: els.intentInput.value }, "Draft mapped to S3.");
-});
+els.btnDismissBanner.addEventListener("click", () => setBanner(""));
 
-els.btnLoadSaved.addEventListener("click", () => {
-  const id = els.savedSelect.value;
-  if (!id) {
-    setBanner("Select a saved sequence first.", "error");
+els.intentForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const rawIntent = els.intentInput.value.trim();
+  if (!rawIntent) {
+    setBanner("Add at least one action to create your preview.", "error");
+    els.intentInput.focus();
     return;
   }
-  runCommand("load_saved_sequence", { id }, `Loaded sequence '${id}' to S4.`);
+  runCommand("map_intent_draft", { rawIntent }, "Preview created. Review each step before approving.", els.btnAiMap);
 });
 
-els.btnDeleteSaved.addEventListener("click", () => {
-  const id = els.savedSelect.value;
-  if (!id) {
-    setBanner("Select a saved sequence to delete.", "error");
+els.btnExample.addEventListener("click", () => {
+  els.intentInput.value = exampleIntent;
+  els.intentInput.focus();
+});
+
+els.savedList.addEventListener("click", (event) => {
+  const loadButton = event.target.closest("[data-load-saved]");
+  if (loadButton) {
+    const id = loadButton.dataset.loadSaved;
+    runCommand("load_saved_sequence", { id }, "Saved automation opened. Review it, then choose a target.", loadButton);
     return;
   }
-  runCommand("delete_saved_sequence", { id }, `Deleted saved sequence '${id}'.`);
+  const deleteButton = event.target.closest("[data-delete-saved]");
+  if (deleteButton) {
+    const id = deleteButton.dataset.deleteSaved;
+    const name = deleteButton.dataset.savedName || id;
+    if (!window.confirm(`Delete “${name}”? This can’t be undone.`)) return;
+    runCommand("delete_saved_sequence", { id }, `“${name}” was deleted.`, deleteButton);
+  }
 });
 
 els.btnReject.addEventListener("click", () => {
-  runCommand("reject_draft", {}, "Draft discarded; back to S1.");
+  runCommand("reject_draft", {}, "Draft closed. You can edit your steps and try again.", els.btnReject);
 });
 
 els.btnApprove.addEventListener("click", () => {
-  runCommand("approve_sequence", {}, "Visual check approved (S4).");
+  runCommand("approve_sequence", {}, "Steps approved. Check your credentials, then save.", els.btnApprove);
+});
+
+els.btnFixSecrets.addEventListener("click", () => {
+  els.vaultDetails.open = true;
+  els.secretValueInput.focus();
 });
 
 els.btnStoreSecret.addEventListener("click", async () => {
   const alias = els.secretAliasInput.value.trim().toUpperCase();
   const secret = els.secretValueInput.value;
-  els.secretValueInput.value = "";
-  const snap = await runCommand(
-    "store_keyring_secret",
-    { alias, secret },
-    `Stored {{SECRET:${alias}}} in Windows Credential Manager.`
-  );
-  if (snap) {
-    els.secretAliasInput.value = alias;
+  if (!/^[A-Z0-9_-]+$/.test(alias)) {
+    setBanner("Use letters, numbers, underscores, or hyphens for the credential name.", "error");
+    els.secretAliasInput.focus();
+    return;
   }
+  if (!secret) {
+    setBanner("Enter the secret value you want to store.", "error");
+    els.secretValueInput.focus();
+    return;
+  }
+  els.secretValueInput.value = "";
+  const snap = await runCommand("store_keyring_secret", { alias, secret }, `${alias} is securely stored on this device.`, els.btnStoreSecret);
+  if (snap) els.secretAliasInput.value = alias;
 });
 
 els.btnDeleteSecret.addEventListener("click", () => {
   const alias = els.secretAliasInput.value.trim().toUpperCase();
-  runCommand(
-    "delete_keyring_secret",
-    { alias },
-    `Removed {{SECRET:${alias}}} from Windows Credential Manager.`
-  );
+  if (!alias) {
+    setBanner("Enter the credential name you want to remove.", "error");
+    return;
+  }
+  if (!window.confirm(`Remove ${alias} from Windows Credential Manager? Automations using it will need the credential added again.`)) return;
+  runCommand("delete_keyring_secret", { alias }, `${alias} was removed.`, els.btnDeleteSecret);
 });
 
 els.btnSave.addEventListener("click", () => {
-  runCommand("save_sequence", {}, "Sequence verified against Keyring and saved (S5).");
+  runCommand("save_sequence", {}, "Automation saved. Now choose its target window.", els.btnSave);
 });
 
 els.btnRefreshWindows.addEventListener("click", refreshWindows);
-
 els.windowSelect.addEventListener("change", () => {
   const selected = windowCache.find((w) => String(w.hwnd) === els.windowSelect.value);
-  if (!selected) return;
-  els.hwndInput.value = String(selected.hwnd);
-  els.exeInput.value = selected.exe_path;
+  if (!selected) {
+    els.hwndInput.value = "";
+    els.exeInput.value = "";
+  } else {
+    els.hwndInput.value = String(selected.hwnd);
+    els.exeInput.value = selected.exe_path;
+  }
+  updateTargetSummary();
 });
+els.hwndInput.addEventListener("input", updateTargetSummary);
+els.exeInput.addEventListener("input", updateTargetSummary);
 
-els.targetConfirm.addEventListener("change", async (e) => {
-  if (!invoke || !e.target.checked) return;
+els.btnLockTarget.addEventListener("click", () => {
   const targetHwnd = parseHwnd(els.hwndInput.value);
   const exePath = els.exeInput.value.trim();
-  const snap = await runCommand(
-    "confirm_target_checkbox",
-    { targetHwnd, exePath },
-    "Target locked (S6). Click window X to minimize to tray and arm."
-  );
-  if (!snap) {
-    e.target.checked = false;
+  if (!targetHwnd || !exePath) {
+    setBanner("Choose a valid window before continuing.", "error");
+    return;
   }
+  runCommand("confirm_target_checkbox", { targetHwnd, exePath }, "Target locked. Your automation is ready to run.", els.btnLockTarget);
+});
+
+els.btnArm.addEventListener("click", () => {
+  runCommand("arm_and_minimize", {}, "", els.btnArm);
 });
 
 els.btnUnlock.addEventListener("click", () => {
-  runCommand("unlock_reset", {}, "Unlocked and reset to S1.");
+  runCommand("unlock_reset", {}, "Unlocked. You can safely create a new automation.", els.btnUnlock);
 });
 
 async function bootstrap() {
   if (listen) {
-    await listen("fsm-update", (ev) => {
-      if (ev?.payload) {
-        render(ev.payload);
-      }
-    });
+    try {
+      await listen("fsm-update", (event) => {
+        if (event?.payload) render(event.payload);
+      });
+    } catch (err) {
+      console.warn("Could not subscribe to application updates", err);
+    }
   }
   if (invoke) {
-    render(await invoke("get_snapshot"));
-    await refreshWindows();
+    try {
+      render(await invoke("get_snapshot"));
+      await refreshWindows();
+    } catch (err) {
+      setBanner(`We couldn’t load Adaptive Runner. ${String(err)}`, "error");
+    }
+  } else {
+    render({
+      state: "S1IdleEditing",
+      is_armed: false,
+      kernel_ready: false,
+      masked_steps: [],
+      missing_secret_aliases: [],
+      saved_sequences: [],
+      locked_target: null,
+      last_error: null,
+    });
   }
 }
 

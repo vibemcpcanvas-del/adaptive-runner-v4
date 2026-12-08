@@ -561,6 +561,23 @@ pub mod app {
     }
 
     #[tauri::command]
+    pub fn arm_and_minimize(
+        window: tauri::WebviewWindow,
+        rt: TauriState<'_, RuntimeState>,
+    ) -> Result<UiSnapshot, String> {
+        let eff = rt
+            .fsm
+            .lock()
+            .unwrap()
+            .apply(Event::EvMinimizeToTray)
+            .map_err(|e| e.to_string())?;
+        window.hide().map_err(|e| e.to_string())?;
+        sync_effect(&rt, eff);
+        emit_snapshot(window.app_handle(), &rt);
+        Ok(snapshot(&rt))
+    }
+
+    #[tauri::command]
     pub fn unlock_reset(
         app: AppHandle,
         rt: TauriState<'_, RuntimeState>,
@@ -719,6 +736,7 @@ pub mod app {
                 delete_keyring_secret,
                 save_sequence,
                 confirm_target_checkbox,
+                arm_and_minimize,
                 unlock_reset,
             ])
             .run(tauri::generate_context!())
