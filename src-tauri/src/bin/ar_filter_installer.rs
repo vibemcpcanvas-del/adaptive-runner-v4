@@ -13,6 +13,15 @@
 //!   absent from the final array.
 //! - Prints an explicit reboot notice after `install`, `uninstall`, or `restore` because PS/2
 //!   stacks cannot be stopped/restarted at runtime.
+//!
+//! One-shot driver lifecycle (what the shipped NSIS setup wizard runs):
+//! - `setup <ar_hid_filter.inf>`: validates the signed payload (`ar_hid_filter.sys`/`.inf`/`.cat`
+//!   next to the INF), stages + installs the package via `pnputil /add-driver <inf> /install`,
+//!   records the published `oemNN.inf` name in the backup JSON, then performs the non-destructive
+//!   `UpperFilters` registration.
+//! - `teardown`: removes only the `ArHidFilter` `UpperFilters` entries (third-party filters are
+//!   preserved) and deletes the published driver package from the driver store. Used by the
+//!   NSIS uninstaller hook so removal leaves no orphaned keyboard/mouse filter behind.
 
 use std::env;
 use std::fs;
@@ -26,6 +35,14 @@ pub const FILTER_SERVICE_NAME: &str = "ArHidFilter";
 pub const KBD_CLASS_DRIVER: &str = "kbdclass";
 pub const MOU_CLASS_DRIVER: &str = "mouclass";
 pub const DEFAULT_BACKUP_FILE: &str = "ar_upperfilters_backup.json";
+
+/// Files that make up the signed driver payload shipped inside the installer
+/// (`src-tauri/driver-package/` at bundle time, `$INSTDIR\driver` at runtime).
+pub const DRIVER_PAYLOAD_FILES: [&str; 3] = [
+    "ar_hid_filter.sys",
+    "ar_hid_filter.inf",
+    "ar_hid_filter.cat",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceClass {
@@ -53,6 +70,11 @@ impl DeviceClass {
 pub struct UpperFiltersBackup {
     pub keyboard_upper_filters: Vec<String>,
     pub mouse_upper_filters: Vec<String>,
+    /// Published `oemNN.inf` name of the staged driver package (`pnputil` output),
+    /// recorded by `setup` so `teardown` can remove the package again. `None` for
+    /// backups created by the registry-only `install` command or older versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_inf: Option<String>,
 }
 
 #[derive(Debug, Error)]
@@ -74,6 +96,12 @@ pub enum InstallerError {
     ServiceNotRegistered { service: &'static str },
     #[error("Windows SetupAPI error ({op}): {detail}")]
     SetupApi { op: &'static str, detail: String },
+    #[error("driver package operation failed: {0}")]
+    DriverTool(String),
+    #[error("incomplete driver payload in '{dir}': missing {missing}")]
+    MissingDriverPayload { dir: String, missing: String },
+    #[error("{0}")]
+    Usage(String),
     #[error("SetupAPI registry operations require Windows (run as Administrator)")]
     UnsupportedPlatform,
 }
@@ -195,6 +223,83 @@ pub fn read_backup(path: &Path) -> Result<UpperFiltersBackup, InstallerError> {
     guard_anchor_present(DeviceClass::Keyboard, &backup.keyboard_upper_filters)?;
     guard_anchor_present(DeviceClass::Mouse, &backup.mouse_upper_filters)?;
     Ok(backup)
+}
+
+/// Writes `backup` to `path` exactly once so repeated `install` / `setup` runs (e.g. an
+/// upgrade re-run from the NSIS wizard) never overwrite the true pre-install snapshot.
+/// If a readable backup already exists it is preserved; only a missing `published_inf`
+/// is backfilled so `teardown` can still remove the upgraded driver package.
+/// Returns `true` when a fresh backup was written.
+pub fn write_backup_once(path: &Path, backup: &UpperFiltersBackup) -> Result<bool, InstallerError> {
+    if path.exists() {
+        if let Ok(mut existing) = read_backup(path) {
+            if existing.published_inf.is_none() && backup.published_inf.is_some() {
+                existing.published_inf = backup.published_inf.clone();
+                write_backup(path, &existing)?;
+            }
+            return Ok(false);
+        }
+    }
+    write_backup(path, backup)?;
+    Ok(true)
+}
+
+/// Lists the payload files missing from `dir`; `setup` refuses to touch the system
+/// unless the complete signed payload (`sys` + `inf` + `cat`) is present next to the INF.
+pub fn missing_driver_payload_files(dir: &Path) -> Vec<String> {
+    DRIVER_PAYLOAD_FILES
+        .iter()
+        .filter(|name| !dir.join(*name).is_file())
+        .map(|name| (*name).to_string())
+        .collect()
+}
+
+/// Extracts the first `oemNN.inf` token from `line`, ignoring word fragments like
+/// `myoemthing.inf` and non-driver-store names like `oemabc.inf`.
+fn first_oem_inf(line: &str) -> Option<String> {
+    let lower = line.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut idx = 0usize;
+    while let Some(rel) = lower[idx..].find("oem") {
+        let start = idx + rel;
+        let boundary_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let mut end = start + 3;
+        while end < bytes.len() && bytes[end].is_ascii_digit() {
+            end += 1;
+        }
+        let digits = end - (start + 3);
+        if boundary_ok && digits > 0 && lower[end..].starts_with(".inf") {
+            return Some(lower[start..end + 4].to_string());
+        }
+        idx = start + 3;
+    }
+    None
+}
+
+/// Parses the published driver-store name (`oemNN.inf`) out of `pnputil` output.
+/// Prefers the `Published Name:` line and falls back to any `oemNN.inf` token so
+/// localized `pnputil` messages still parse.
+pub fn parse_published_inf_name(pnputil_output: &str) -> Option<String> {
+    for line in pnputil_output.lines() {
+        if line.to_ascii_lowercase().contains("published name") {
+            if let Some(name) = first_oem_inf(line) {
+                return Some(name);
+            }
+        }
+    }
+    pnputil_output.lines().find_map(first_oem_inf)
+}
+
+/// Maps a `pnputil.exe` exit code to "reboot required". `3010` is
+/// `ERROR_SUCCESS_REBOOT_REQUIRED`: staging succeeded but the stack needs a restart.
+pub fn pnputil_exit_reboot_required(exit_code: i32) -> Result<bool, InstallerError> {
+    match exit_code {
+        0 => Ok(false),
+        3010 => Ok(true),
+        other => Err(InstallerError::DriverTool(format!(
+            "pnputil.exe exited with code {other}"
+        ))),
+    }
 }
 
 #[cfg(windows)]
@@ -358,18 +463,132 @@ mod win_setupapi {
     }
 }
 
+#[cfg(windows)]
+mod win_driver {
+    use super::*;
+    use std::process::Command;
+
+    /// Runs `pnputil.exe` and returns its combined stdout+stderr, failing on any exit
+    /// code other than `0` (success) / `3010` (success, reboot required).
+    fn run_pnputil(args: &[String]) -> Result<String, InstallerError> {
+        let output = Command::new("pnputil.exe")
+            .args(args)
+            .output()
+            .map_err(|e| InstallerError::DriverTool(format!("failed to launch pnputil.exe: {e}")))?;
+        let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&output.stderr));
+        let exit_code = output.status.code().ok_or_else(|| {
+            InstallerError::DriverTool(
+                "pnputil.exe was terminated before returning an exit code".to_string(),
+            )
+        })?;
+        pnputil_exit_reboot_required(exit_code)?;
+        Ok(text)
+    }
+
+    /// Stages + installs the driver package (`pnputil /add-driver <inf> /install`, which
+    /// runs the INF `DefaultInstall` section — `AddService = ArHidFilter` — for primitive
+    /// drivers) and returns the published `oemNN.inf` name recorded in the driver store.
+    pub fn stage_driver(inf: &Path) -> Result<Option<String>, InstallerError> {
+        let args = vec![
+            "/add-driver".to_string(),
+            inf.to_string_lossy().into_owned(),
+            "/install".to_string(),
+        ];
+        let out = run_pnputil(&args)?;
+        Ok(parse_published_inf_name(&out))
+    }
+
+    /// Removes a previously published driver package (service + files) from the driver store.
+    pub fn delete_driver(published_inf: &str) -> Result<(), InstallerError> {
+        let args = vec![
+            "/delete-driver".to_string(),
+            published_inf.to_string(),
+            "/uninstall".to_string(),
+            "/force".to_string(),
+        ];
+        run_pnputil(&args)?;
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+mod win_driver {
+    use super::*;
+
+    pub fn stage_driver(_inf: &Path) -> Result<Option<String>, InstallerError> {
+        Err(InstallerError::UnsupportedPlatform)
+    }
+
+    pub fn delete_driver(_published_inf: &str) -> Result<(), InstallerError> {
+        Err(InstallerError::UnsupportedPlatform)
+    }
+}
+
 fn print_usage() {
     eprintln!("Usage:");
     eprintln!("  ar-filter-installer status");
+    eprintln!("  ar-filter-installer install-driver <ar_hid_filter.inf>");
     eprintln!("  ar-filter-installer install [--keyboard-only] [--backup <path>]");
     eprintln!("  ar-filter-installer uninstall [--keyboard-only]");
     eprintln!("  ar-filter-installer restore [--backup <path>]");
+    eprintln!("  ar-filter-installer setup <ar_hid_filter.inf> [--keyboard-only] [--backup <path>] [--quiet]");
+    eprintln!("  ar-filter-installer teardown [--keep-driver] [--backup <path>] [--quiet]");
+    eprintln!("  ar-filter-installer uninstall-driver [--inf <oemNN.inf>] [--backup <path>]");
 }
 
-fn print_reboot_notice() {
+fn print_reboot_notice(quiet: bool) {
+    if quiet {
+        return;
+    }
     println!();
     println!("[REBOOT REQUIRED] PS/2 keyboard/mouse stacks cannot be stopped or restarted at runtime.");
     println!("Please reboot Windows so the updated UpperFilters order takes effect safely.");
+}
+
+/// Returns the first non-flag argument after the command (e.g. the INF path),
+/// skipping flag names and the values consumed by `--backup` / `--inf`.
+fn first_positional(args: &[String]) -> Option<PathBuf> {
+    let mut idx = 1usize;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--backup" | "--inf" => idx += 2,
+            flag if flag.starts_with("--") => idx += 1,
+            value => return Some(PathBuf::from(value)),
+        }
+    }
+    None
+}
+
+fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    args.windows(2)
+        .find(|w| w[0] == flag)
+        .map(|w| w[1].as_str())
+}
+
+fn require_inf_path(args: &[String], cmd: &str) -> Result<PathBuf, InstallerError> {
+    first_positional(args).ok_or_else(|| {
+        InstallerError::Usage(format!(
+            "{cmd} requires the path to ar_hid_filter.inf"
+        ))
+    })
+}
+
+/// Verifies the complete signed payload sits next to `inf`, then stages + installs the
+/// driver package and returns the published `oemNN.inf` name from the driver store.
+fn stage_driver_payload(inf: &Path) -> Result<Option<String>, InstallerError> {
+    let dir = inf
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let missing = missing_driver_payload_files(&dir);
+    if !missing.is_empty() {
+        return Err(InstallerError::MissingDriverPayload {
+            dir: dir.display().to_string(),
+            missing: missing.join(", "),
+        });
+    }
+    win_driver::stage_driver(inf)
 }
 
 fn run_cli() -> Result<(), InstallerError> {
@@ -379,11 +598,15 @@ fn run_cli() -> Result<(), InstallerError> {
         return Ok(());
     };
 
+    let quiet = args.iter().any(|a| a == "--quiet");
+    let say = |msg: &str| {
+        if !quiet {
+            println!("{msg}");
+        }
+    };
     let keyboard_only = args.iter().any(|a| a == "--keyboard-only");
-    let backup_path = args
-        .windows(2)
-        .find(|w| w[0] == "--backup")
-        .map(|w| PathBuf::from(&w[1]))
+    let backup_path = flag_value(&args, "--backup")
+        .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(DEFAULT_BACKUP_FILE));
 
     match cmd {
@@ -392,53 +615,186 @@ fn run_cli() -> Result<(), InstallerError> {
             let mou = win_setupapi::read_upper_filters(DeviceClass::Mouse)?;
             println!("Keyboard UpperFilters: {:?}", kbd);
             println!("Mouse    UpperFilters: {:?}", mou);
+            match win_setupapi::verify_service_registered(FILTER_SERVICE_NAME) {
+                Ok(()) => println!("Driver service '{FILTER_SERVICE_NAME}': registered"),
+                Err(err) => println!("Driver service '{FILTER_SERVICE_NAME}': not registered ({err})"),
+            }
+            if let Ok(backup) = read_backup(&backup_path) {
+                println!(
+                    "Published driver INF: {}",
+                    backup.published_inf.as_deref().unwrap_or("unknown")
+                );
+            }
+        }
+        "install-driver" => {
+            let inf = require_inf_path(&args, cmd)?;
+            let published = stage_driver_payload(&inf)?;
+            win_setupapi::verify_service_registered(FILTER_SERVICE_NAME)?;
+            say(&format!(
+                "Staged driver package {} (published name: {})",
+                inf.display(),
+                published.as_deref().unwrap_or("unknown")
+            ));
+            print_reboot_notice(quiet);
         }
         "install" => {
             win_setupapi::verify_service_registered(FILTER_SERVICE_NAME)?;
             let kbd_orig = win_setupapi::read_upper_filters(DeviceClass::Keyboard)?;
             let mou_orig = win_setupapi::read_upper_filters(DeviceClass::Mouse)?;
 
-            write_backup(
+            let wrote = write_backup_once(
                 &backup_path,
                 &UpperFiltersBackup {
                     keyboard_upper_filters: kbd_orig.clone(),
                     mouse_upper_filters: mou_orig.clone(),
+                    published_inf: None,
                 },
             )?;
-            println!("Saved original UpperFilters backup to {}", backup_path.display());
+            if wrote {
+                say(&format!(
+                    "Saved original UpperFilters backup to {}",
+                    backup_path.display()
+                ));
+            } else {
+                say(&format!(
+                    "Preserved existing UpperFilters backup at {}",
+                    backup_path.display()
+                ));
+            }
 
             let kbd_next = plan_install(DeviceClass::Keyboard, &kbd_orig, FILTER_SERVICE_NAME)?;
             win_setupapi::write_upper_filters(DeviceClass::Keyboard, &kbd_next)?;
-            println!("Updated Keyboard UpperFilters: {:?}", kbd_next);
+            say(&format!("Updated Keyboard UpperFilters: {:?}", kbd_next));
 
             if !keyboard_only {
                 let mou_next = plan_install(DeviceClass::Mouse, &mou_orig, FILTER_SERVICE_NAME)?;
                 win_setupapi::write_upper_filters(DeviceClass::Mouse, &mou_next)?;
-                println!("Updated Mouse    UpperFilters: {:?}", mou_next);
+                say(&format!("Updated Mouse    UpperFilters: {:?}", mou_next));
             }
-            print_reboot_notice();
+            print_reboot_notice(quiet);
         }
         "uninstall" => {
             let kbd_orig = win_setupapi::read_upper_filters(DeviceClass::Keyboard)?;
             let kbd_next = plan_uninstall(DeviceClass::Keyboard, &kbd_orig, FILTER_SERVICE_NAME)?;
             win_setupapi::write_upper_filters(DeviceClass::Keyboard, &kbd_next)?;
-            println!("Updated Keyboard UpperFilters: {:?}", kbd_next);
+            say(&format!("Updated Keyboard UpperFilters: {:?}", kbd_next));
 
             if !keyboard_only {
                 let mou_orig = win_setupapi::read_upper_filters(DeviceClass::Mouse)?;
                 let mou_next = plan_uninstall(DeviceClass::Mouse, &mou_orig, FILTER_SERVICE_NAME)?;
                 win_setupapi::write_upper_filters(DeviceClass::Mouse, &mou_next)?;
-                println!("Updated Mouse    UpperFilters: {:?}", mou_next);
+                say(&format!("Updated Mouse    UpperFilters: {:?}", mou_next));
             }
-            print_reboot_notice();
+            print_reboot_notice(quiet);
         }
         "restore" => {
             let backup = read_backup(&backup_path)?;
             win_setupapi::write_upper_filters(DeviceClass::Keyboard, &backup.keyboard_upper_filters)?;
             win_setupapi::write_upper_filters(DeviceClass::Mouse, &backup.mouse_upper_filters)?;
-            println!("Restored Keyboard UpperFilters: {:?}", backup.keyboard_upper_filters);
-            println!("Restored Mouse    UpperFilters: {:?}", backup.mouse_upper_filters);
-            print_reboot_notice();
+            say(&format!(
+                "Restored Keyboard UpperFilters: {:?}",
+                backup.keyboard_upper_filters
+            ));
+            say(&format!(
+                "Restored Mouse    UpperFilters: {:?}",
+                backup.mouse_upper_filters
+            ));
+            print_reboot_notice(quiet);
+        }
+        "setup" => {
+            // One-shot GPU-driver-style install: driver package first (so the
+            // pre-flight service check below can pass), then UpperFilters.
+            let inf = require_inf_path(&args, cmd)?;
+            let published = stage_driver_payload(&inf)?;
+            win_setupapi::verify_service_registered(FILTER_SERVICE_NAME)?;
+            say(&format!(
+                "Staged driver package {} (published name: {})",
+                inf.display(),
+                published.as_deref().unwrap_or("unknown")
+            ));
+
+            let kbd_orig = win_setupapi::read_upper_filters(DeviceClass::Keyboard)?;
+            let mou_orig = win_setupapi::read_upper_filters(DeviceClass::Mouse)?;
+            let wrote = write_backup_once(
+                &backup_path,
+                &UpperFiltersBackup {
+                    keyboard_upper_filters: kbd_orig.clone(),
+                    mouse_upper_filters: mou_orig.clone(),
+                    published_inf: published.clone(),
+                },
+            )?;
+            if wrote {
+                say(&format!(
+                    "Saved original UpperFilters backup to {}",
+                    backup_path.display()
+                ));
+            } else {
+                say(&format!(
+                    "Preserved existing UpperFilters backup at {}",
+                    backup_path.display()
+                ));
+            }
+
+            let kbd_next = plan_install(DeviceClass::Keyboard, &kbd_orig, FILTER_SERVICE_NAME)?;
+            win_setupapi::write_upper_filters(DeviceClass::Keyboard, &kbd_next)?;
+            say(&format!("Updated Keyboard UpperFilters: {:?}", kbd_next));
+
+            if !keyboard_only {
+                let mou_next = plan_install(DeviceClass::Mouse, &mou_orig, FILTER_SERVICE_NAME)?;
+                win_setupapi::write_upper_filters(DeviceClass::Mouse, &mou_next)?;
+                say(&format!("Updated Mouse    UpperFilters: {:?}", mou_next));
+            }
+            print_reboot_notice(quiet);
+        }
+        "teardown" => {
+            // Clean removal used by the NSIS uninstaller: only our own entries are
+            // dropped, third-party filters stay untouched (no `restore` needed).
+            let keep_driver = args.iter().any(|a| a == "--keep-driver");
+            let kbd_orig = win_setupapi::read_upper_filters(DeviceClass::Keyboard)?;
+            let kbd_next = plan_uninstall(DeviceClass::Keyboard, &kbd_orig, FILTER_SERVICE_NAME)?;
+            win_setupapi::write_upper_filters(DeviceClass::Keyboard, &kbd_next)?;
+            say(&format!("Updated Keyboard UpperFilters: {:?}", kbd_next));
+
+            if !keyboard_only {
+                let mou_orig = win_setupapi::read_upper_filters(DeviceClass::Mouse)?;
+                let mou_next = plan_uninstall(DeviceClass::Mouse, &mou_orig, FILTER_SERVICE_NAME)?;
+                win_setupapi::write_upper_filters(DeviceClass::Mouse, &mou_next)?;
+                say(&format!("Updated Mouse    UpperFilters: {:?}", mou_next));
+            }
+
+            if keep_driver {
+                say("Kept the driver package in the driver store (--keep-driver).");
+            } else {
+                let published = flag_value(&args, "--inf")
+                    .map(str::to_string)
+                    .or_else(|| read_backup(&backup_path).ok().and_then(|b| b.published_inf));
+                match published {
+                    Some(oem) => {
+                        win_driver::delete_driver(&oem)?;
+                        say(&format!("Removed driver package {oem} from the driver store."));
+                    }
+                    None => say(
+                        "Driver package left in the driver store (published INF unknown); \
+                         remove it with: pnputil /delete-driver oemNN.inf /uninstall /force",
+                    ),
+                }
+            }
+            print_reboot_notice(quiet);
+        }
+        "uninstall-driver" => {
+            let published = flag_value(&args, "--inf")
+                .map(str::to_string)
+                .or_else(|| read_backup(&backup_path).ok().and_then(|b| b.published_inf))
+                .ok_or_else(|| {
+                    InstallerError::Usage(
+                        "uninstall-driver needs --inf <oemNN.inf> or an existing backup \
+                         recording the published INF"
+                            .to_string(),
+                    )
+                })?;
+            win_driver::delete_driver(&published)?;
+            say(&format!("Removed driver package {published} from the driver store."));
+            print_reboot_notice(quiet);
         }
         _ => print_usage(),
     }
@@ -534,5 +890,117 @@ mod tests {
         assert!(encoded.ends_with(&[0, 0]));
         let decoded = decode_multi_sz_utf16(&encoded);
         assert_eq!(decoded, entries);
+    }
+
+    #[test]
+    fn parse_published_inf_name_prefers_the_published_name_line() {
+        let output = concat!(
+            "Microsoft PnP Utility\r\n\r\n",
+            "Driver package added successfully.\r\n",
+            "Published Name:     oem42.inf\r\n",
+            "Original Name:      ar_hid_filter.inf\r\n",
+            "Provider Name:      Adaptive Runner v4\r\n",
+        );
+        assert_eq!(
+            parse_published_inf_name(output),
+            Some("oem42.inf".to_string())
+        );
+    }
+
+    #[test]
+    fn parse_published_inf_name_falls_back_to_any_oem_inf_token() {
+        // Localized pnputil output has no "Published Name" label; the first oemNN.inf
+        // token is still the driver-store name.
+        let output = concat!(
+            "Microsoft PnP 유틸리티\r\n\r\n",
+            "드라이버 패키지를 추가했습니다.\r\n",
+            "게시된 이름:        oem7.inf\r\n",
+            "원본 이름:          ar_hid_filter.inf\r\n",
+        );
+        assert_eq!(parse_published_inf_name(output), Some("oem7.inf".to_string()));
+    }
+
+    #[test]
+    fn parse_published_inf_name_ignores_unrelated_output() {
+        assert_eq!(parse_published_inf_name("Microsoft PnP Utility\n\nInvalid argument.\n"), None);
+        assert_eq!(parse_published_inf_name("added myoemthing.inf\n"), None);
+        assert_eq!(parse_published_inf_name("driver store name oemabc.inf\n"), None);
+    }
+
+    #[test]
+    fn pnputil_exit_codes_distinguish_reboot_required_from_failure() {
+        assert!(!pnputil_exit_reboot_required(0).unwrap());
+        assert!(pnputil_exit_reboot_required(3010).unwrap());
+        assert!(matches!(
+            pnputil_exit_reboot_required(1603),
+            Err(InstallerError::DriverTool(_))
+        ));
+    }
+
+    #[test]
+    fn missing_driver_payload_files_lists_every_absent_member() {
+        let dir = env::temp_dir().join(format!("ar_payload_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("ar_hid_filter.inf"), "inf").unwrap();
+        fs::write(dir.join("ar_hid_filter.sys"), "sys").unwrap();
+
+        let missing = missing_driver_payload_files(&dir);
+        assert_eq!(missing, vec!["ar_hid_filter.cat".to_string()]);
+
+        fs::write(dir.join("ar_hid_filter.cat"), "cat").unwrap();
+        assert!(missing_driver_payload_files(&dir).is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_backup_once_keeps_original_snapshot_and_backfills_published_inf() {
+        let dir = env::temp_dir().join(format!("ar_backup_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(DEFAULT_BACKUP_FILE);
+
+        let original = UpperFiltersBackup {
+            keyboard_upper_filters: vec!["kbdclass".to_string()],
+            mouse_upper_filters: vec!["mouclass".to_string()],
+            published_inf: None,
+        };
+        assert!(write_backup_once(&path, &original).unwrap());
+
+        // An upgrade re-run must not replace the pre-install snapshot...
+        let upgrade = UpperFiltersBackup {
+            keyboard_upper_filters: vec!["ArHidFilter".to_string(), "kbdclass".to_string()],
+            mouse_upper_filters: vec!["ArHidFilter".to_string(), "mouclass".to_string()],
+            published_inf: Some("oem42.inf".to_string()),
+        };
+        assert!(!write_backup_once(&path, &upgrade).unwrap());
+
+        // ...but the upgraded package name is still recorded for teardown.
+        let kept = read_backup(&path).unwrap();
+        assert_eq!(kept.keyboard_upper_filters, original.keyboard_upper_filters);
+        assert_eq!(kept.mouse_upper_filters, original.mouse_upper_filters);
+        assert_eq!(kept.published_inf, Some("oem42.inf".to_string()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_argument_helpers_skip_flags_and_their_values() {
+        let args: Vec<String> = [
+            "setup",
+            "--keyboard-only",
+            "--backup",
+            "backup.json",
+            "--quiet",
+            "pkg\\ar_hid_filter.inf",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            first_positional(&args),
+            Some(PathBuf::from("pkg\\ar_hid_filter.inf"))
+        );
+        assert_eq!(flag_value(&args, "--backup"), Some("backup.json"));
+        assert_eq!(flag_value(&args, "--inf"), None);
     }
 }
