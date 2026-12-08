@@ -21,5 +21,37 @@
     "security": {
       "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'"
     }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "Adaptive Runner v4",
+    "copyright": "Copyright © 2026 Adaptive Runner v4 contributors",
+    "category": "Utility",
+    "shortDescription": "Deterministic KMDF-backed human-paced input runner",
+    "longDescription": "Adaptive Runner v4 desktop application bundled with the ArHidFilter KMDF upper-filter driver. The setup wizard installs the app, stages the signed driver package, and registers the keyboard/mouse UpperFilters non-destructively; removal from Settings > Apps cleans up the filter entries and the driver package.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "resources": {
+      "driver-package/ar_hid_filter.inf": "driver/ar_hid_filter.inf",
+      "driver-package/ar_hid_filter.sys": "driver/ar_hid_filter.sys",
+      "driver-package/ar_hid_filter.cat": "driver/ar_hid_filter.cat",
+      "driver-package/ar-filter-installer.exe": "driver/ar-filter-installer.exe"
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "perMachine",
+        "startMenuFolder": "Adaptive Runner v4",
+        "installerHooks": "windows/installer-hooks.nsh"
+      }
+    }
   }
 }

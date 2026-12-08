@@ -76,3 +76,23 @@ jobs:
           }
           & $infVerif.FullName /v /u driver/x64/Release/ar_hid_filter/ar_hid_filter.inf
           if ($LASTEXITCODE -ne 0) { throw "infverif.exe failed with exit code $LASTEXITCODE" }
+
+      - name: Bundle the one-click NSIS installer (smoke test)
+        shell: pwsh
+        run: |
+          # Reproduce the release packaging path (stage payload -> cargo tauri build
+          # --bundles nsis) so bundling regressions surface on every push, not only
+          # when a release tag is cut. The payload here is the unsigned CI driver
+          # build; release builds stage the Microsoft-signed package with
+          # -RequireSigned (see scripts/stage-installer-package.ps1).
+          ./scripts/stage-installer-package.ps1
+          cargo install tauri-cli --locked --version "^2"
+          Push-Location src-tauri
+          cargo tauri build --bundles nsis
+          Pop-Location
+          $setup = Get-ChildItem -Path "src-tauri/target" -Recurse -Filter "*-setup.exe" -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+          if (-not $setup) {
+            throw "NSIS setup.exe was not produced; installer bundling is broken."
+          }
+          Write-Host "Installer bundle OK: $($setup.FullName)"
