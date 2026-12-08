@@ -25,10 +25,10 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --lib
           cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --bin ar-filter-installer
 
-      - name: Build Tauri v2 desktop app and UpperFilters installer
-        run: |
-          cargo build --manifest-path src-tauri/Cargo.toml --release
-          cargo build --manifest-path src-tauri/Cargo.toml --release --bin ar-filter-installer
+      # Build the helper first without the Tauri app feature. The app build requires
+      # the driver resources staged later in this workflow.
+      - name: Build UpperFilters installer helper
+        run: cargo build --manifest-path src-tauri/Cargo.toml --release --no-default-features --bin ar-filter-installer
 
       - name: Setup NuGet CLI for WDK
         uses: NuGet/setup-nuget@fd55a6f3b34392fa83fde1454582407d8c714123 # v4.0
@@ -77,14 +77,10 @@ jobs:
           & $infVerif.FullName /v /u driver/x64/Release/ar_hid_filter/ar_hid_filter.inf
           if ($LASTEXITCODE -ne 0) { throw "infverif.exe failed with exit code $LASTEXITCODE" }
 
-      - name: Bundle the one-click NSIS installer (smoke test)
+      - name: Stage installer resources and bundle the one-click NSIS installer
         shell: pwsh
         run: |
-          # Reproduce the release packaging path (stage payload -> cargo tauri build
-          # --bundles nsis) so bundling regressions surface on every push, not only
-          # when a release tag is cut. The payload here is the unsigned CI driver
-          # build; release builds stage the Microsoft-signed package with
-          # -RequireSigned (see scripts/stage-installer-package.ps1).
+          # Stage the driver files and helper before building the Tauri app.
           ./scripts/stage-installer-package.ps1
           cargo install tauri-cli --locked --version "^2"
           Push-Location src-tauri
