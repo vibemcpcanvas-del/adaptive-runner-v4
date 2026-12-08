@@ -260,7 +260,7 @@ jobs:
             if (-not $inf2cat) {
               throw "inf2cat.exe not found; cannot regenerate catalog for tester mode."
             }
-            & $inf2cat /driver:ar_drv_pkg
+            & $inf2cat /driver:ar_drv_pkg /os:10_x64
             if ($LASTEXITCODE -ne 0) {
               throw "inf2cat failed with exit code $LASTEXITCODE"
             }
