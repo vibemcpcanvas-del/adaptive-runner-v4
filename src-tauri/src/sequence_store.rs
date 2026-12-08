@@ -57,8 +57,30 @@ impl SequenceStore {
     }
 
     pub fn default_app_dir() -> PathBuf {
-        let base = std::env::var_os("APPDATA")
-            .or_else(|| std::env::var_os("LOCALAPPDATA"))
+        let env_home = std::env::var_os("AR_PLATFORM_HOME");
+        let default_platform = Path::new(r"D:\ar-platform");
+        Self::resolve_sequences_dir(
+            env_home.as_deref(),
+            default_platform.is_dir(),
+            std::env::var_os("APPDATA").as_deref(),
+            std::env::var_os("LOCALAPPDATA").as_deref(),
+        )
+    }
+
+    pub fn resolve_sequences_dir(
+        ar_platform_home: Option<&std::ffi::OsStr>,
+        default_platform_exists: bool,
+        appdata: Option<&std::ffi::OsStr>,
+        local_appdata: Option<&std::ffi::OsStr>,
+    ) -> PathBuf {
+        if let Some(home) = ar_platform_home.filter(|v| !v.is_empty()) {
+            return PathBuf::from(home).join("state").join("sequences");
+        }
+        if default_platform_exists {
+            return PathBuf::from(r"D:\ar-platform").join("state").join("sequences");
+        }
+        let base = appdata
+            .or(local_appdata)
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
         base.join("AdaptiveRunnerV4").join("sequences")
@@ -82,10 +104,19 @@ impl SequenceStore {
         fs::create_dir_all(&self.root)
             .map_err(|e| SequenceStoreError::Io(format!("create_dir_all failed: {e}")))?;
 
-        let path = self.path_for(&sequence.id)?;
+        let valid = validate_sequence_id(&sequence.id)?;
+        let path = self.path_for(valid)?;
         let json = serde_json::to_string_pretty(sequence)
             .map_err(|e| SequenceStoreError::Validation(e.to_string()))?;
-        fs::write(&path, json).map_err(|e| SequenceStoreError::Io(format!("write failed: {e}")))?;
+        let tmp_path = self
+            .root
+            .join(format!(".{valid}.json.tmp.{}", std::process::id()));
+        fs::write(&tmp_path, json)
+            .map_err(|e| SequenceStoreError::Io(format!("write temp failed: {e}")))?;
+        if let Err(err) = fs::rename(&tmp_path, &path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(SequenceStoreError::Io(format!("atomic rename failed: {err}")));
+        }
         Ok(path)
     }
 
@@ -221,17 +252,19 @@ pub fn map_intent_to_sequence(raw_intent: &str) -> Result<ActionSequence, Sequen
                 });
             }
             "secret" | "type_secret" => {
-                let token = normalize_secret_arg(arg).map_err(|reason| SequenceStoreError::Parse {
-                    line: line_no,
-                    reason,
-                })?;
+                let token =
+                    normalize_secret_arg(arg).map_err(|reason| SequenceStoreError::Parse {
+                        line: line_no,
+                        reason,
+                    })?;
                 steps.push(ActionStep::TypeSecret { token });
             }
             "key" => {
-                let make_code = parse_key_make_code(arg).ok_or_else(|| SequenceStoreError::Parse {
-                    line: line_no,
-                    reason: format!("unsupported key specification '{arg}'"),
-                })?;
+                let make_code =
+                    parse_key_make_code(arg).ok_or_else(|| SequenceStoreError::Parse {
+                        line: line_no,
+                        reason: format!("unsupported key specification '{arg}'"),
+                    })?;
                 steps.push(ActionStep::KeyPress { make_code });
             }
             "click" => {
@@ -278,7 +311,8 @@ pub fn map_intent_to_sequence(raw_intent: &str) -> Result<ActionSequence, Sequen
 
 fn strip_prefix_ci<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
     let head = input.get(..prefix.len())?;
-    head.eq_ignore_ascii_case(prefix).then(|| &input[prefix.len()..])
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &input[prefix.len()..])
 }
 
 fn split_verb(line: &str) -> (&str, &str) {
@@ -414,7 +448,9 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let store = SequenceStore::new(dir.clone());
 
-        let seq = map_intent_to_sequence("id: login_1\nname: Test\ntype user\nsecret PIN_1\nkey TAB").unwrap();
+        let seq =
+            map_intent_to_sequence("id: login_1\nname: Test\ntype user\nsecret PIN_1\nkey TAB")
+                .unwrap();
         store.save(&seq).unwrap();
 
         let listed = store.list().unwrap();
@@ -439,5 +475,40 @@ mod tests {
             "steps": [{"kind": "type_secret", "token": "raw-password-leak"}]
         }"#;
         assert!(map_intent_to_sequence(bad_json).is_err());
+    }
+
+    #[test]
+    fn resolve_sequences_dir_respects_ar_platform_home_and_appdata_fallback() {
+        use std::ffi::OsStr;
+
+        let from_env = SequenceStore::resolve_sequences_dir(
+            Some(OsStr::new(r"D:\custom-ar")),
+            false,
+            Some(OsStr::new(r"C:\Users\Test\AppData\Roaming")),
+            None,
+        );
+        assert_eq!(from_env, PathBuf::from(r"D:\custom-ar\state\sequences"));
+
+        let from_default_drive = SequenceStore::resolve_sequences_dir(
+            None,
+            true,
+            Some(OsStr::new(r"C:\Users\Test\AppData\Roaming")),
+            None,
+        );
+        assert_eq!(
+            from_default_drive,
+            PathBuf::from(r"D:\ar-platform\state\sequences")
+        );
+
+        let fallback = SequenceStore::resolve_sequences_dir(
+            None,
+            false,
+            Some(OsStr::new(r"C:\Users\Test\AppData\Roaming")),
+            None,
+        );
+        assert_eq!(
+            fallback,
+            PathBuf::from(r"C:\Users\Test\AppData\Roaming\AdaptiveRunnerV4\sequences")
+        );
     }
 }

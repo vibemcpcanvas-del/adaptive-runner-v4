@@ -392,6 +392,9 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ENTRA_TENANT_ID: ${{ secrets.ENTRA_TENANT_ID }}
+          ENTRA_CLIENT_ID: ${{ secrets.ENTRA_CLIENT_ID }}
+          ENTRA_CLIENT_SECRET: ${{ secrets.ENTRA_CLIENT_SECRET }}
         run: |
           $tagName = "${{ steps.tag.outputs.tag }}"
           $bundlePath = "${{ steps.attest.outputs.bundle-path }}"
@@ -400,16 +403,22 @@ jobs:
             Copy-Item $bundlePath "release-artifacts/adaptive-runner-v4.intoto.jsonl" -Force
           }
 
+          # Publish exactly one asset: the one-click installer.
           $assets = @(
-            Get-ChildItem "release-artifacts" -File |
-              Select-Object -ExpandProperty FullName
+            (Resolve-Path "release-artifacts/${{ steps.bundle_installer.outputs.setup_exe }}").Path
           )
 
           gh release view $tagName *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tagName --clobber @assets
           } else {
-            gh release create $tagName @assets --generate-notes
+            if ([string]::IsNullOrWhiteSpace($env:ENTRA_CLIENT_ID) -or
+                [string]::IsNullOrWhiteSpace($env:ENTRA_TENANT_ID) -or
+                [string]::IsNullOrWhiteSpace($env:ENTRA_CLIENT_SECRET)) {
+              gh release create $tagName @assets --notes "TESTER MODE: not Microsoft-attested and not EV-signed by a commercial CA. Binaries carry an ephemeral self-signed CI certificate; Windows will not trust the driver until the tester certificate is trusted or test-signing is enabled. Do not distribute as a production signed release."
+            } else {
+              gh release create $tagName @assets --generate-notes
+            }
           }
 
           if ($LASTEXITCODE -ne 0) {

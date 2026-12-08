@@ -1,6 +1,6 @@
 [package]
 name = "adaptive-runner-v4"
-version = "4.4.5"
+version = "4.4.6"
 description = "Deterministic KMDF-backed human-paced input runner (clean-start v4)"
 edition = "2021"
 license = "MIT OR Apache-2.0"
@@ -25,6 +25,9 @@ tauri-app = ["dep:tauri", "dep:tauri-build"]
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+ar-posix = { path = "../crates/ar-posix" }
+ar-run = { path = "../crates/ar-run" }
+maple-hunter = { path = "../crates/maple-hunter" }
 thiserror = "2.0"
 zeroize = "1.9"
 tauri = { version = "2.12", features = ["tray-icon"], optional = true }
@@ -40,10 +43,12 @@ windows = { version = "0.101", features = [
     "Win32_Security_Credentials",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
+    "Win32_System_LibraryLoader",
     "Win32_System_Performance",
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_UI_Input_Ime",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

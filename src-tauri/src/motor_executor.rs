@@ -9,9 +9,13 @@
 use zeroize::Zeroizing;
 
 use crate::authority_guard::{AuthorityGuard, ForegroundWindowProbe};
-use crate::hid_ioctl::{ArKeyPacket, ArMousePacket, HidDriverTransport, KEY_BREAK, KEY_E0, KEY_MAKE};
+use crate::hid_ioctl::{
+    ArKeyPacket, ArMousePacket, HidDriverTransport, KEY_BREAK, KEY_E0, KEY_MAKE,
+};
 use crate::keyring_store::{parse_secret_token, SecretVault};
-use crate::motor_rt::{check_target_ime, resolve_ime_action, ImeCheckOutcome, MotorRt, SCANCODE_HANGUL_ENG_TOGGLE};
+use crate::motor_rt::{
+    check_target_ime, resolve_ime_action, ImeCheckOutcome, MotorRt, SCANCODE_HANGUL_ENG_TOGGLE,
+};
 use crate::state_machine::{AbortReason, ActionSequence, ActionStep, MouseButton};
 
 const SCANCODE_LSHIFT: u16 = 0x2A;
@@ -51,6 +55,98 @@ impl ScreenGeometry {
 
 pub trait ScreenProbe: Send + Sync {
     fn snapshot(&self) -> ScreenGeometry;
+}
+
+/// Reads the target window's current screen-space client rectangle immediately before a relative click.
+pub trait ClientAreaProbe: Send + Sync {
+    fn client_area_screen_rect(
+        &self,
+        target_hwnd: u64,
+    ) -> Result<crate::state_machine::UiRect, AbortReason>;
+}
+
+#[cfg(windows)]
+pub struct Win32ClientAreaProbe;
+
+#[cfg(windows)]
+impl ClientAreaProbe for Win32ClientAreaProbe {
+    fn client_area_screen_rect(
+        &self,
+        target_hwnd: u64,
+    ) -> Result<crate::state_machine::UiRect, AbortReason> {
+        use windows::Win32::Foundation::{HWND, POINT, RECT};
+        use windows::Win32::Graphics::Gdi::ClientToScreen;
+        use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+
+        if target_hwnd == 0 {
+            return Err(AbortReason::FocusLost);
+        }
+        let hwnd = HWND(target_hwnd as usize as *mut std::ffi::c_void);
+        let mut rect = RECT::default();
+        unsafe { GetClientRect(hwnd, &mut rect) }.map_err(|_| AbortReason::FocusLost)?;
+
+        let mut top_left = POINT {
+            x: rect.left,
+            y: rect.top,
+        };
+        let mut bottom_right = POINT {
+            x: rect.right,
+            y: rect.bottom,
+        };
+        if !unsafe { ClientToScreen(hwnd, &mut top_left) }.as_bool() {
+            return Err(AbortReason::FocusLost);
+        }
+        if !unsafe { ClientToScreen(hwnd, &mut bottom_right) }.as_bool() {
+            return Err(AbortReason::FocusLost);
+        }
+
+        if bottom_right.x <= top_left.x || bottom_right.y <= top_left.y {
+            return Err(AbortReason::FocusLost);
+        }
+        Ok(crate::state_machine::UiRect {
+            left: top_left.x,
+            top: top_left.y,
+            right: bottom_right.x,
+            bottom: bottom_right.y,
+        })
+    }
+}
+
+#[cfg(not(windows))]
+pub struct Win32ClientAreaProbe;
+
+#[cfg(not(windows))]
+impl ClientAreaProbe for Win32ClientAreaProbe {
+    fn client_area_screen_rect(
+        &self,
+        _target_hwnd: u64,
+    ) -> Result<crate::state_machine::UiRect, AbortReason> {
+        Err(AbortReason::FocusLost)
+    }
+}
+
+/// Maps the center of a normalized rectangle to one live client-area screen pixel.
+pub fn normalized_rect_center_to_screen(
+    rect: ar_posix::NormalizedRect,
+    client_area: crate::state_machine::UiRect,
+) -> Result<crate::state_machine::UiRect, ar_posix::PosixErrno> {
+    rect.validate().map_err(|_| ar_posix::PosixErrno::Einval)?;
+    let width = client_area.right - client_area.left;
+    let height = client_area.bottom - client_area.top;
+    if width <= 0 || height <= 0 {
+        return Err(ar_posix::PosixErrno::Efocus);
+    }
+
+    let center_x = (rect.left as f64 + rect.right as f64) / 2.0;
+    let center_y = (rect.top as f64 + rect.bottom as f64) / 2.0;
+    let x = client_area.left + (center_x * (width - 1) as f64 / 1000.0).round() as i32;
+    let y = client_area.top + (center_y * (height - 1) as f64 / 1000.0).round() as i32;
+    Ok(crate::state_machine::UiRect {
+        left: x,
+        top: y,
+        right: x,
+        bottom: y,
+    })
 }
 
 pub trait ImeProbe: Send + Sync {
@@ -130,6 +226,7 @@ pub fn execute_sequence(
     guard: &AuthorityGuard,
     fg_probe: &dyn ForegroundWindowProbe,
     screen_probe: &dyn ScreenProbe,
+    client_area_probe: &dyn ClientAreaProbe,
     ime_probe: &dyn ImeProbe,
     vault: &dyn SecretVault,
 ) -> Result<(), AbortReason> {
@@ -175,8 +272,9 @@ pub fn execute_sequence(
                     &mut last_latency_ms,
                 )?;
                 let alias = parse_secret_token(token).map_err(|_| AbortReason::IoctlFailure)?;
-                let secret: Zeroizing<String> =
-                    vault.read_secret(alias).map_err(|_| AbortReason::IoctlFailure)?;
+                let secret: Zeroizing<String> = vault
+                    .read_secret(alias)
+                    .map_err(|_| AbortReason::IoctlFailure)?;
                 inject_ascii_text(
                     secret.as_str(),
                     driver,
@@ -196,9 +294,46 @@ pub fn execute_sequence(
                     last_latency_ms,
                 )?;
             }
+            ActionStep::KeyDown { make_code } => {
+                last_latency_ms = inject_scancode_edge(
+                    *make_code,
+                    true,
+                    driver,
+                    guard,
+                    fg_probe,
+                )?;
+            }
+            ActionStep::KeyUp { make_code } => {
+                last_latency_ms = inject_scancode_edge(
+                    *make_code,
+                    false,
+                    driver,
+                    guard,
+                    fg_probe,
+                )?;
+            }
             ActionStep::PointerClick { target_box, button } => {
                 last_latency_ms = inject_pointer_click(
                     *target_box,
+                    *button,
+                    driver,
+                    guard,
+                    fg_probe,
+                    screen_probe,
+                    &mut motor,
+                    last_latency_ms,
+                )?;
+            }
+            ActionStep::PointerClickNormalized { rect, button } => {
+                let target_hwnd = guard
+                    .locked_target()
+                    .map(|target| target.hwnd)
+                    .ok_or(AbortReason::FocusLost)?;
+                let live_client_area = client_area_probe.client_area_screen_rect(target_hwnd)?;
+                let target_box = normalized_rect_center_to_screen(*rect, live_client_area)
+                    .map_err(|_| AbortReason::IoctlFailure)?;
+                last_latency_ms = inject_pointer_click(
+                    target_box,
                     *button,
                     driver,
                     guard,
@@ -278,14 +413,8 @@ fn inject_ascii_text(
             MotorRt::hybrid_sleep_ms(6.0);
         }
 
-        let key_res = inject_scancode_tap(
-            make_code,
-            driver,
-            guard,
-            fg_probe,
-            motor,
-            *last_latency_ms,
-        );
+        let key_res =
+            inject_scancode_tap(make_code, driver, guard, fg_probe, motor, *last_latency_ms);
 
         if shift {
             // Release Shift even if typing aborted mid-chord to avoid a stuck Shift key.
@@ -306,6 +435,30 @@ fn inject_ascii_text(
         interruptible_wait_ms(guard, fg_probe, dt)?;
     }
     Ok(())
+}
+
+fn inject_scancode_edge(
+    make_code: u16,
+    is_make: bool,
+    driver: &dyn HidDriverTransport,
+    guard: &AuthorityGuard,
+    fg_probe: &dyn ForegroundWindowProbe,
+) -> Result<f64, AbortReason> {
+    guard.verify_active(fg_probe)?;
+    let ext = if is_extended_make_code(make_code) {
+        KEY_E0
+    } else {
+        0
+    };
+    let edge_flag = if is_make { KEY_MAKE } else { KEY_BREAK };
+    let (res, lat) = MotorRt::measure_ioctl_latency_ms(|| {
+        driver.inject_keyboard(ArKeyPacket {
+            make_code,
+            flags: edge_flag | ext,
+        })
+    });
+    res.map_err(|_| AbortReason::IoctlFailure)?;
+    Ok(lat)
 }
 
 fn inject_scancode_tap(
@@ -414,9 +567,7 @@ fn inject_pointer_click(
     });
     down_res.map_err(|_| AbortReason::IoctlFailure)?;
 
-    let dwell = motor
-        .next_keystroke_dt_ms(32.0, down_lat)
-        .clamp(12.0, 75.0);
+    let dwell = motor.next_keystroke_dt_ms(32.0, down_lat).clamp(12.0, 75.0);
     let wait_res = interruptible_wait_ms(guard, fg_probe, dwell);
 
     let (up_res, up_lat) = MotorRt::measure_ioctl_latency_ms(|| {
@@ -561,7 +712,7 @@ pub fn ascii_to_scancode(ch: char) -> Option<(u16, bool)> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Mutex;
 
     use super::*;
@@ -620,6 +771,19 @@ mod tests {
         }
     }
 
+    struct MockClientArea;
+
+    impl ClientAreaProbe for MockClientArea {
+        fn client_area_screen_rect(&self, _target_hwnd: u64) -> Result<UiRect, AbortReason> {
+            Ok(UiRect {
+                left: 100,
+                top: 100,
+                right: 900,
+                bottom: 700,
+            })
+        }
+    }
+
     struct FixedIme(ImeCheckOutcome);
     impl ImeProbe for FixedIme {
         fn query(&self, _hwnd: u64) -> ImeCheckOutcome {
@@ -667,6 +831,7 @@ mod tests {
             &guard,
             &fg,
             &MockScreen,
+            &MockClientArea,
             &FixedIme(ImeCheckOutcome::NeedsHangulToggle),
             &vault,
         )
@@ -714,6 +879,7 @@ mod tests {
             &guard,
             &fg,
             &MockScreen,
+            &MockClientArea,
             &FixedIme(ImeCheckOutcome::BlockedByUipi),
             &InMemorySecretVault::new(),
         )
@@ -767,6 +933,7 @@ mod tests {
             &guard,
             &fg,
             &MockScreen,
+            &MockClientArea,
             &FixedIme(ImeCheckOutcome::EnglishReady),
             &InMemorySecretVault::new(),
         )
@@ -783,11 +950,110 @@ mod tests {
             &guard,
             &fg,
             &MockScreen,
+            &MockClientArea,
             &FixedIme(ImeCheckOutcome::EnglishReady),
             &InMemorySecretVault::new(),
         )
         .unwrap_err();
         assert_eq!(focus_err, AbortReason::FocusLost);
         assert!(driver.keys.lock().unwrap().is_empty());
+    }
+
+    struct RecordingClientArea {
+        calls: AtomicUsize,
+    }
+
+    impl ClientAreaProbe for RecordingClientArea {
+        fn client_area_screen_rect(&self, target_hwnd: u64) -> Result<UiRect, AbortReason> {
+            assert_eq!(target_hwnd, 777);
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(UiRect {
+                left: 100,
+                top: 100,
+                right: 900,
+                bottom: 700,
+            })
+        }
+    }
+
+    #[test]
+    fn normalized_click_queries_live_client_area_and_uses_its_screen_position() {
+        let driver = MockDriver::default();
+        let mut guard = AuthorityGuard::new();
+        guard.bind_target(LockedTarget {
+            hwnd: 777,
+            exe_path: "C:\\App\\Portal.exe".to_string(),
+        });
+        let client_area = RecordingClientArea {
+            calls: AtomicUsize::new(0),
+        };
+        let sequence = ActionSequence {
+            id: "relative-click".to_string(),
+            name: "Relative click".to_string(),
+            assume_english_ime: ImePolicy::AssumeEnglishOnBlock,
+            steps: vec![ActionStep::PointerClickNormalized {
+                rect: ar_posix::NormalizedRect {
+                    left: 250,
+                    top: 250,
+                    right: 750,
+                    bottom: 750,
+                },
+                button: MouseButton::Left,
+            }],
+        };
+
+        execute_sequence(
+            &sequence,
+            42,
+            &driver,
+            &guard,
+            &MockFg { hwnd: 777 },
+            &MockScreen,
+            &client_area,
+            &FixedIme(ImeCheckOutcome::EnglishReady),
+            &InMemorySecretVault::new(),
+        )
+        .unwrap();
+
+        assert_eq!(client_area.calls.load(Ordering::SeqCst), 1);
+        let mice = driver.mice.lock().unwrap();
+        let final_packet = mice.last().unwrap();
+        let final_x = final_packet.last_x;
+        let final_y = final_packet.last_y;
+        assert_eq!(final_x, (500_f64 / 1919.0 * 65535.0).round() as i32);
+        assert_eq!(final_y, (400_f64 / 1079.0 * 65535.0).round() as i32);
+    }
+
+    #[test]
+    fn normalized_rect_center_maps_inclusive_boundaries_to_client_pixels() {
+        let area = UiRect {
+            left: -200,
+            top: 50,
+            right: 800,
+            bottom: 650,
+        };
+        let center = normalized_rect_center_to_screen(
+            ar_posix::NormalizedRect {
+                left: 0,
+                top: 0,
+                right: 1000,
+                bottom: 1000,
+            },
+            area,
+        )
+        .unwrap();
+        assert_eq!((center.left, center.top), (300, 350));
+
+        let top_left = normalized_rect_center_to_screen(
+            ar_posix::NormalizedRect {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+            area,
+        )
+        .unwrap();
+        assert_eq!((top_left.left, top_left.top), (-200, 50));
     }
 }

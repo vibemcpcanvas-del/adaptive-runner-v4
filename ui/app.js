@@ -1,5 +1,6 @@
 const invoke = window.__TAURI__?.core?.invoke;
 const listen = window.__TAURI__?.event?.listen;
+const Channel = window.__TAURI__?.core?.Channel;
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -55,7 +56,25 @@ const els = {
   btnSave: $("btn-save"),
   btnArm: $("btn-arm"),
   btnUnlock: $("btn-unlock"),
+  btProfileInput: $("bt-profile-input"),
+  btTreeInput: $("bt-tree-input"),
+  btnBtSave: $("btn-bt-save"),
+  btnBtStart: $("btn-bt-start"),
+  btnBtStop: $("btn-bt-stop"),
+  btFsmBadge: $("bt-fsm-badge"),
+  capslockLed: $("capslock-led"),
+  uipiBadge: $("uipi-badge"),
+  telNode: $("tel-node"),
+  telCycle: $("tel-cycle"),
+  telSweep: $("tel-sweep"),
+  telTimers: $("tel-timers"),
+  telXy: $("tel-xy"),
+  telGuards: $("tel-guards"),
+  telDriftLog: $("tel-drift-log"),
 };
+
+let btConfigCache = null;
+
 
 const views = {
   create: $("view-create"),
@@ -517,6 +536,72 @@ els.btnArm.addEventListener("click", () => {
   runCommand("arm_and_minimize", {}, "", els.btnArm);
 });
 
+
+function renderTelemetry(frame) {
+  if (!frame) return;
+  if (els.btFsmBadge) els.btFsmBadge.textContent = frame.fsm_state;
+  if (els.capslockLed) els.capslockLed.textContent = frame.capslock_on ? "CAPS ON" : "CAPS OFF";
+  if (els.uipiBadge) els.uipiBadge.classList.toggle("hidden", !frame.uipi_alarm);
+  if (els.telNode) els.telNode.textContent = frame.active_node || "-";
+  if (els.telCycle) els.telCycle.textContent = String(frame.cycle);
+  if (els.telSweep) els.telSweep.textContent = `${frame.loot_elapsed_ms} / 95000 ms`;
+  if (els.telTimers) {
+    els.telTimers.textContent = `${frame.fountain_due ? "ready" : "waiting"} / ${frame.burst_due ? "ready" : "waiting"}`;
+  }
+  if (els.telXy) els.telXy.textContent = `${frame.player_x}, ${frame.player_y}`;
+  if (els.telGuards) {
+    els.telGuards.textContent = `${frame.rune_detected ? "rune" : "normal"} / ${frame.modal_detected ? "modal" : "normal"}`;
+  }
+  if (els.telDriftLog && frame.cycle > 0) {
+    const li = document.createElement("li");
+    li.textContent = `#${frame.cycle} [${frame.fsm_state}] node=${frame.active_node || "-"} pred=${frame.predicted_ms}ms obs=${frame.observed_state} drift=${frame.drift_ms}ms`;
+    els.telDriftLog.prepend(li);
+    while (els.telDriftLog.children.length > 8) {
+      els.telDriftLog.removeChild(els.telDriftLog.lastChild);
+    }
+  }
+}
+
+async function saveBtConfig() {
+  if (!invoke) return null;
+  const nextCfg = {
+    hwnd: btConfigCache?.hwnd || els.hwndInput?.value.trim() || null,
+    profile_path: els.btProfileInput.value.trim(),
+    tree_path: els.btTreeInput.value.trim(),
+    platform_root: btConfigCache?.platform_root || "",
+    seed: btConfigCache?.seed || 4000,
+  };
+  try {
+    btConfigCache = await invoke("set_bt_config", { config: nextCfg });
+    setBanner("Hunt settings saved.", "ok");
+    return btConfigCache;
+  } catch (err) {
+    setBanner(String(err), "error");
+    return null;
+  }
+}
+
+els.btnBtSave?.addEventListener("click", saveBtConfig);
+els.btnBtStart?.addEventListener("click", async () => {
+  if (!invoke) return;
+  await saveBtConfig();
+  try {
+    const msg = await invoke("start_bt_loop");
+    setBanner(msg, "ok");
+  } catch (err) {
+    setBanner(String(err), "error");
+  }
+});
+els.btnBtStop?.addEventListener("click", async () => {
+  if (!invoke) return;
+  try {
+    await invoke("stop_bt_loop");
+    setBanner("Hunt stopped and all held keys were released.", "info");
+  } catch (err) {
+    setBanner(String(err), "error");
+  }
+});
+
 els.btnUnlock.addEventListener("click", () => {
   runCommand("unlock_reset", {}, "Unlocked. You can safely create a new automation.", els.btnUnlock);
 });
@@ -535,6 +620,18 @@ async function bootstrap() {
     try {
       render(await invoke("get_snapshot"));
       await refreshWindows();
+      try {
+        btConfigCache = await invoke("get_bt_config");
+        if (els.btProfileInput) els.btProfileInput.value = btConfigCache.profile_path || "";
+        if (els.btTreeInput) els.btTreeInput.value = btConfigCache.tree_path || "";
+      } catch (_) {}
+      if (Channel) {
+        const ch = new Channel();
+        ch.onmessage = (frame) => renderTelemetry(frame);
+        try {
+          await invoke("subscribe_telemetry", { channel: ch });
+        } catch (_) {}
+      }
     } catch (err) {
       setBanner(`We couldn’t load Adaptive Runner. ${String(err)}`, "error");
     }

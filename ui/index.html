@@ -272,6 +272,37 @@
           </button>
           <p>Then press Caps Lock in your target app</p>
         </div>
+
+        <details id="bt-advanced" class="advanced-target">
+          <summary>Auto-hunt (Behavior Tree) <span>Advanced</span></summary>
+          <p class="hint">Resident hunting loop. Set the sensor profile and behavior tree, lock your target above, then start. Physical Caps Lock pauses/resumes; Esc stops immediately.</p>
+          <div class="field">
+            <label for="bt-profile-input">Hunt profile (JSON)</label>
+            <input id="bt-profile-input" type="text" />
+          </div>
+          <div class="field">
+            <label for="bt-tree-input">Behavior tree (JSON)</label>
+            <input id="bt-tree-input" type="text" />
+          </div>
+          <div class="cta-row">
+            <button id="btn-bt-save" type="button" class="secondary">Save settings</button>
+            <button id="btn-bt-start" type="button" class="primary">Start hunt</button>
+            <button id="btn-bt-stop" type="button" class="danger">Stop now</button>
+          </div>
+          <div class="diagnostic-content">
+            <span>BT state <code id="bt-fsm-badge">—</code></span>
+            <span>Caps Lock <code id="capslock-led">—</code></span>
+            <span>Node <code id="tel-node">—</code></span>
+            <span>Cycle <code id="tel-cycle">—</code></span>
+            <span>Loot sweep <code id="tel-sweep">—</code></span>
+            <span>Timers <code id="tel-timers">—</code></span>
+            <span>Position <code id="tel-xy">—</code></span>
+            <span>Guards <code id="tel-guards">—</code></span>
+          </div>
+          <span id="uipi-badge" class="hidden">UIPI alarm</span>
+          <ul id="tel-drift-log"></ul>
+        </details>
+
       </div>
     </section>
 

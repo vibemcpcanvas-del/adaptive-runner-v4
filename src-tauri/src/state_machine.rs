@@ -70,8 +70,20 @@ pub enum ActionStep {
     TypeSecret { token: String },
     /// Press a single hardware scan code.
     KeyPress { make_code: u16 },
+    /// Press and hold a single hardware scan code (KEY_MAKE).
+    KeyDown { make_code: u16 },
+    /// Release a single hardware scan code (KEY_BREAK).
+    KeyUp { make_code: u16 },
     /// Move pointer into a UI bounding box and click (clamped inside 15% inner margin).
-    PointerClick { target_box: UiRect, button: MouseButton },
+    PointerClick {
+        target_box: UiRect,
+        button: MouseButton,
+    },
+    /// Pointer click described in the target client's normalized 0..=1000 coordinates.
+    PointerClickNormalized {
+        rect: ar_posix::NormalizedRect,
+        button: MouseButton,
+    },
     /// Explicit dwell pause in milliseconds.
     WaitMs { duration_ms: u32 },
 }
@@ -97,7 +109,9 @@ impl ActionSequence {
     /// and that no empty alias or empty step list is accepted.
     pub fn validate(&self) -> Result<(), TransitionError> {
         if self.id.trim().is_empty() || self.steps.is_empty() {
-            return Err(TransitionError::GuardFailed("sequence id and steps must be non-empty"));
+            return Err(TransitionError::GuardFailed(
+                "sequence id and steps must be non-empty",
+            ));
         }
         for step in &self.steps {
             if let ActionStep::TypeSecret { token } = step {
@@ -119,9 +133,15 @@ impl ActionSequence {
                 ActionStep::TypeText { text } => format!("TYPE \"{}\"", text),
                 ActionStep::TypeSecret { .. } => "TYPE ••••".to_string(),
                 ActionStep::KeyPress { make_code } => format!("KEY 0x{:02X}", make_code),
+                ActionStep::KeyDown { make_code } => format!("KEY_DOWN 0x{:02X}", make_code),
+                ActionStep::KeyUp { make_code } => format!("KEY_UP 0x{:02X}", make_code),
                 ActionStep::PointerClick { target_box, button } => format!(
                     "CLICK {:?} [{}, {}, {}, {}]",
                     button, target_box.left, target_box.top, target_box.right, target_box.bottom
+                ),
+                ActionStep::PointerClickNormalized { rect, button } => format!(
+                    "CLICK {:?} [{}, {}, {}, {}]",
+                    button, rect.left, rect.top, rect.right, rect.bottom
                 ),
                 ActionStep::WaitMs { duration_ms } => format!("WAIT {}ms", duration_ms),
             })
@@ -232,12 +252,19 @@ pub enum TransitionError {
 /// Pure transition function without side effects (`State x Event -> Result<State, TransitionError>`).
 pub fn transition(state: State, event: &Event) -> Result<State, TransitionError> {
     match (state, event) {
-        (State::S0DriverConnecting, Event::EvBootCheck { driver_ready: true, .. }) => {
-            Ok(State::S1IdleEditing)
-        }
-        (State::S0DriverConnecting, Event::EvBootCheck { driver_ready: false, .. }) => {
-            Ok(State::S9ErrorLocked)
-        }
+        (
+            State::S0DriverConnecting,
+            Event::EvBootCheck {
+                driver_ready: true, ..
+            },
+        ) => Ok(State::S1IdleEditing),
+        (
+            State::S0DriverConnecting,
+            Event::EvBootCheck {
+                driver_ready: false,
+                ..
+            },
+        ) => Ok(State::S9ErrorLocked),
         (State::S1IdleEditing, Event::EvRequestAiMap) => Ok(State::S2AiMapping),
         (State::S1IdleEditing, Event::EvLoadSavedSequence { sequence }) => {
             sequence.validate()?;
