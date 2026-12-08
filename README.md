@@ -11,6 +11,10 @@ Clean-start Rust (Tauri v2) desktop application and Windows KMDF Upper Filter Dr
 - **`driver/` (`[IOCTL-01]`–`[IOCTL-04]`):** Windows KMDF Upper Filter Driver (`ar_hid_filter.c`, `ar_filter_ioctl.h`, `ar_hid_filter.inf`) with `kbfiltr` callback swap and `SDDL_DEVOBJ_SYS_ALL_ADM_ALL` control device.
 - **`fuzz/`:** `ClusterFuzzLite` + `cargo-fuzz` target mirroring `[INV-01]`–`[INV-05]`.
 
+## Desktop UX
+
+The consumer UI follows one guided flow: **Create → Review → Target → Run**. Internal `S0`–`S9` states remain available under **Diagnostics**, but are not required to operate the app. Saved automations, credential recovery, target focus protection, and the emergency stop are explained at the point where they are needed. The final **Minimize & arm** action performs the same guarded tray transition as closing a target-locked window, without requiring users to know that implementation detail.
+
 ## Verification
 
 Run the pure Rust FSM, motor, authority guard, and IOCTL unit + `proptest` suite on Linux or Windows:
