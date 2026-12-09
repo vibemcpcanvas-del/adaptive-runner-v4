@@ -98,7 +98,9 @@ if ([string]::IsNullOrWhiteSpace($signCmd)) {
     # Example secret value for SSL.com eSigner or DigiCert smctl:
     #   smctl sign --keypair-alias=$env:DIGICERT_ALIAS --input
     $script:TesterFallback = $true
-    & $signtoolExe sign /fd SHA256 /sha1 $thumbprint $Path
+    # RFC 3161 timestamp while the ephemeral cert is valid, so signatures stay
+    # verifiable after the 2-day tester certificate expires.
+    & $signtoolExe sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /sha1 $thumbprint $Path
     if ($LASTEXITCODE -ne 0) {
         throw "Fallback signing failed for $Path with exit code $LASTEXITCODE"
     }
