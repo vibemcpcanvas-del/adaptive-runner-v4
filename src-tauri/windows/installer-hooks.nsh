@@ -63,4 +63,9 @@
 !macro NSIS_HOOK_POSTUNINSTALL
   ; Everything the uninstaller must clean up (UpperFilters entries and the driver
   ; package) is handled in NSIS_HOOK_PREUNINSTALL before `$INSTDIR` is deleted.
+  ; The helper rewrites its backup JSON during teardown after NSIS has already
+  ; enumerated files, so remove that runtime artifact and the empty dirs here.
+  Delete "$INSTDIR\driver\ar_upperfilters_backup.json"
+  RMDir "$INSTDIR\driver"
+  RMDir "$INSTDIR"
 !macroend

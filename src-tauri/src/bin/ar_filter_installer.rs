@@ -510,6 +510,16 @@ mod win_driver {
         run_pnputil(&args)?;
         Ok(())
     }
+
+    /// Best-effort removal of the orphaned service key. `pnputil /delete-driver`
+    /// normally removes the AddService entry, but a never-started kernel service
+    /// can be left behind; deleting it again is harmless when already gone.
+    pub fn delete_service() -> Result<(), InstallerError> {
+        let _ = std::process::Command::new("sc.exe")
+            .args(["delete", FILTER_SERVICE_NAME])
+            .output();
+        Ok(())
+    }
 }
 
 #[cfg(not(windows))]
@@ -521,6 +531,10 @@ mod win_driver {
     }
 
     pub fn delete_driver(_published_inf: &str) -> Result<(), InstallerError> {
+        Err(InstallerError::UnsupportedPlatform)
+    }
+
+    pub fn delete_service() -> Result<(), InstallerError> {
         Err(InstallerError::UnsupportedPlatform)
     }
 }
@@ -771,6 +785,7 @@ fn run_cli() -> Result<(), InstallerError> {
                 match published {
                     Some(oem) => {
                         win_driver::delete_driver(&oem)?;
+                        win_driver::delete_service()?;
                         say(&format!("Removed driver package {oem} from the driver store."));
                     }
                     None => say(
@@ -793,6 +808,7 @@ fn run_cli() -> Result<(), InstallerError> {
                     )
                 })?;
             win_driver::delete_driver(&published)?;
+            win_driver::delete_service()?;
             say(&format!("Removed driver package {published} from the driver store."));
             print_reboot_notice(quiet);
         }
