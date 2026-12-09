@@ -20,6 +20,36 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Cache Cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\Users\runneradmin\.cargo\registry\cache
+            C:\Users\runneradmin\.cargo\registry\index
+            C:\Users\runneradmin\.cargo\registry\src
+            C:\Users\runneradmin\.cargo\git
+          key: windows-cargo-registry-${{ github.run_id }}
+          restore-keys: |
+            windows-cargo-registry-
+
+      - name: Cache Cargo target
+        uses: actions/cache@v4
+        with:
+          path: src-tauri/target
+          key: windows-cargo-target-${{ hashFiles('src-tauri/src/**/*.rs', 'crates/**/*.rs', 'src-tauri/Cargo.toml', 'crates/**/Cargo.toml') }}-${{ github.run_id }}
+          restore-keys: |
+            windows-cargo-target-
+
+      - name: Cache NuGet packages (WDK)
+        uses: actions/cache@v4
+        with:
+          path: |
+            driver/packages
+            C:\Users\runneradmin\.nuget\packages
+          key: windows-nuget-${{ github.run_id }}
+          restore-keys: |
+            windows-nuget-
+
       - name: Run Rust FSM & Installer unit tests
         run: |
           cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --lib
