@@ -276,6 +276,12 @@
         <details id="bt-advanced" class="advanced-target">
           <summary>Auto-hunt (Behavior Tree) <span>Advanced</span></summary>
           <p class="hint">Resident hunting loop. Set the sensor profile and behavior tree, lock your target above, then start. Physical Caps Lock pauses/resumes; Esc stops immediately.</p>
+          <p class="hint">Bundled "Maple Hunter Live" behavior ships with the app. Approve it once, lock the game window in the Target step, then Prepare the runner below.</p>
+          <div class="cta-row">
+            <button id="btn-bt-approve" type="button" class="secondary">Review &amp; approve built-in hunt</button>
+            <button id="btn-bt-prepare" type="button" class="secondary">Prepare runner</button>
+          </div>
+          <span id="bt-status" class="hint">Not approved</span>
           <div class="field">
             <label for="bt-profile-input">Hunt profile (JSON)</label>
             <input id="bt-profile-input" type="text" />

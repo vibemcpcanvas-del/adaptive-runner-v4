@@ -51,6 +51,14 @@ Pop-Location
 
 The bundler embeds exactly the payload staged in `src-tauri/driver-package/` (mapped by `bundle.resources` in `src-tauri/tauri.conf.json`), and `cargo tauri build` fails if staging was skipped — an incomplete installer can never be produced. Release CI additionally stages with `-RequireSigned` (refuses an unsigned kernel driver) and EV-signs the final `*-setup.exe` (see `.github/workflows/release.yml`).
 
+## Auto-hunt (Behavior Tree)
+
+The bundled Maple Hunter Live behavior runs as a resident behavior-tree loop:
+approve it in **Run → Auto-hunt (Advanced)**, lock the target window, prepare
+the runner, minimize & arm, then press the physical Caps Lock key. See
+[`docs/BT-AUTOHUNT.md`](docs/BT-AUTOHUNT.md) for the flow, bundled data layout,
+and safety invariants.
+
 ## Verification
 
 Run the pure Rust FSM, motor, authority guard, IOCTL, and installer-helper unit + `proptest` suite on Linux or Windows:

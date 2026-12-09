@@ -35,7 +35,8 @@ pub mod app {
     };
     use crate::sequence_store::{map_intent_to_sequence, SequenceStore, SequenceSummary};
     use crate::state_machine::{
-        AbortReason, ActionSequence, Event, FsmEffect, LockedTarget, State, StateMachine,
+        AbortReason, ActionSequence, ActionStep, Event, FsmEffect, ImePolicy, LockedTarget, State,
+        StateMachine,
     };
     use crate::window_picker::{list_visible_windows, WindowCandidate};
     use crate::ar_posix_adapter::convert_sequence;
@@ -185,7 +186,21 @@ pub mod app {
                             emit_snapshot(&app, &rt);
                         }
                         Ok(KernelTrigger::CapsLockDown) => {
-                            handle_capslock_trigger(&app, &driver);
+                            // R1.5: while the BT runner is prepared/running it owns
+                            // Caps Lock (RAWINPUT path); the legacy one-shot sequence
+                            // trigger must stay silent so one press never double-starts.
+                            let bt_owns = {
+                                let bt_rt = app.state::<BtRuntimeState>();
+                                let prepared = bt_rt
+                                    .prepared_hwnd
+                                    .lock()
+                                    .map(|p| p.is_some())
+                                    .unwrap_or(false);
+                                prepared || bt_rt.loop_running.load(Ordering::Acquire)
+                            };
+                            if !bt_owns {
+                                handle_capslock_trigger(&app, &driver);
+                            }
                         }
                         Err(DriverError::Canceled) => break,
                         Err(_) => {
@@ -619,6 +634,177 @@ pub mod app {
         Ok(snapshot(&rt))
     }
 
+    fn derive_platform_root(profile_path: &str) -> Option<std::path::PathBuf> {
+        let path = std::path::Path::new(profile_path);
+        let comps: Vec<std::ffi::OsString> = path
+            .components()
+            .map(|c| c.as_os_str().to_os_string())
+            .collect();
+        for i in 0..comps.len().saturating_sub(2) {
+            if comps[i] == "targets" && comps[i + 1] == "maple-hunter" && comps[i + 2] == "profiles" {
+                let mut root = std::path::PathBuf::new();
+                for c in &comps[..i] {
+                    root.push(c);
+                }
+                return Some(if root.as_os_str().is_empty() {
+                    std::path::PathBuf::from(".")
+                } else {
+                    root
+                });
+            }
+        }
+        None
+    }
+
+    fn validate_builtin_files(cfg: &BtConfig) -> Result<(), String> {
+        for (label, path) in [("profile", &cfg.profile_path), ("tree", &cfg.tree_path)] {
+            if !std::path::Path::new(path).is_file() {
+                return Err(format!("Built-in hunt {label} not found: {path}"));
+            }
+        }
+        ar_run::bt::BtCycleState::load(
+            std::path::Path::new(&cfg.platform_root),
+            std::path::Path::new(&cfg.profile_path),
+            std::path::Path::new(&cfg.tree_path),
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    }
+
+    #[tauri::command]
+    async fn preview_builtin_behavior(
+        bt_rt: TauriState<'_, BtRuntimeState>,
+    ) -> Result<serde_json::Value, String> {
+        let cfg = bt_rt
+            .config
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clone();
+        validate_builtin_files(&cfg)?;
+        let cycle_state = ar_run::bt::BtCycleState::load(
+            std::path::Path::new(&cfg.platform_root),
+            std::path::Path::new(&cfg.profile_path),
+            std::path::Path::new(&cfg.tree_path),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({
+            "ready": true,
+            "profile_path": cfg.profile_path,
+            "tree_path": cfg.tree_path,
+            "platform_root": cfg.platform_root,
+            "sequence_dir": cycle_state.sequence_dir.to_string_lossy(),
+        }))
+    }
+
+    /// R1.1: explicit approval of the bundled hunt behavior. Validates the
+    /// profile/tree bundle (dry load, no input emitted), persists a marker
+    /// sequence, and walks the FSM S1 -> S4 -> S5 so target locking unlocks.
+    #[tauri::command]
+    async fn approve_builtin_behavior(
+        app: AppHandle,
+        bt_rt: TauriState<'_, BtRuntimeState>,
+        profile_path: Option<String>,
+        tree_path: Option<String>,
+    ) -> Result<UiSnapshot, String> {
+        let mut cfg = bt_rt
+            .config
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clone();
+        if let Some(p) = profile_path.filter(|s| !s.trim().is_empty()) {
+            cfg.profile_path = p;
+        }
+        if let Some(p) = tree_path.filter(|s| !s.trim().is_empty()) {
+            cfg.tree_path = p;
+        }
+        if let Some(root) = derive_platform_root(&cfg.profile_path) {
+            cfg.platform_root = root.to_string_lossy().into_owned();
+        }
+        validate_builtin_files(&cfg)?;
+        *bt_rt.config.lock().map_err(|e| e.to_string())? = cfg;
+
+        let rt = app.state::<RuntimeState>();
+        if rt.fsm.lock().map_err(|e| e.to_string())?.state() != State::S1IdleEditing {
+            return Err(
+                "Return to setup (unlock) before approving the built-in hunt behavior"
+                    .to_string(),
+            );
+        }
+        let sequence = ActionSequence {
+            id: "builtin-maple-hunter-live".to_string(),
+            name: "Maple Hunter Live (built-in)".to_string(),
+            assume_english_ime: ImePolicy::AssumeEnglishOnBlock,
+            steps: vec![ActionStep::WaitMs { duration_ms: 1 }],
+        };
+        rt.seq_store
+            .save(&sequence)
+            .map_err(|e| e.to_string())?;
+        let eff1 = rt
+            .fsm
+            .lock()
+            .map_err(|e| e.to_string())?
+            .apply(Event::EvLoadSavedSequence { sequence })
+            .map_err(|e| e.to_string())?;
+        sync_effect(&rt, eff1);
+        let eff2 = rt
+            .fsm
+            .lock()
+            .map_err(|e| e.to_string())?
+            .apply(Event::EvSaveSequence {
+                all_secrets_exist_in_keyring: true,
+            })
+            .map_err(|e| e.to_string())?;
+        sync_effect(&rt, eff2);
+        *bt_rt.prepared_hwnd.lock().map_err(|e| e.to_string())? = None;
+        emit_snapshot(&app, &rt);
+        Ok(snapshot(&rt))
+    }
+
+    /// R1.2: fail-closed preparation gate. Requires S6 target lock, matching
+    /// HWND, connected driver, and a loadable behavior bundle.
+    #[tauri::command]
+    async fn prepare_bt_runner(
+        app: AppHandle,
+        bt_rt: TauriState<'_, BtRuntimeState>,
+    ) -> Result<String, String> {
+        let rt = app.state::<RuntimeState>();
+        let (state, locked) = {
+            let fsm = rt.fsm.lock().map_err(|e| e.to_string())?;
+            (fsm.state(), fsm.locked_target().cloned())
+        };
+        if state != State::S6TargetLocked {
+            return Err(format!(
+                "Lock the target first (current state: {state:?})"
+            ));
+        }
+        let locked = locked.ok_or_else(|| "Locked target missing".to_string())?;
+        if rt
+            .driver
+            .lock()
+            .map_err(|e| e.to_string())?
+            .is_none()
+        {
+            return Err(
+                "Fail-Closed: ArHidFilter driver not connected (SendInput fallback forbidden)"
+                    .to_string(),
+            );
+        }
+        let mut cfg = bt_rt
+            .config
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clone();
+        let hwnd = crate::bt_runtime::resolve_bt_hwnd(cfg.hwnd.as_deref(), locked.hwnd)?;
+        cfg.hwnd = Some(format!("0x{hwnd:X}"));
+        validate_builtin_files(&cfg)?;
+        *bt_rt.config.lock().map_err(|e| e.to_string())? = cfg;
+        *bt_rt.prepared_hwnd.lock().map_err(|e| e.to_string())? = Some(hwnd);
+        Ok(format!(
+            "BT runner prepared for {} (0x{hwnd:X}). Minimize & arm, focus the target window, then press Caps Lock.",
+            locked.exe_path
+        ))
+    }
+
     fn resolve_recipes_dir() -> std::path::PathBuf {
         std::env::var_os("AR_PLATFORM_HOME")
             .map(std::path::PathBuf::from)
@@ -776,6 +962,18 @@ pub mod app {
                 "Fail-Closed: ArHidFilter driver not connected (SendInput fallback forbidden)"
                     .to_string()
             })?;
+
+        let prepared = bt_rt
+            .prepared_hwnd
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clone();
+        if prepared != Some(hwnd_u64) {
+            bt_rt.loop_running.store(false, Ordering::Release);
+            return Err(format!(
+                "Prepare the BT runner first: approve the built-in behavior, lock the target, then Prepare runner (prepared={prepared:?}, configured=0x{hwnd_u64:X})"
+            ));
+        }
 
         let mut cycle_state = ar_run::bt::BtCycleState::load(
             std::path::Path::new(&cfg.platform_root),
@@ -942,10 +1140,44 @@ pub mod app {
     async fn stop_bt_loop(app: AppHandle) -> Result<(), String> {
         let bt_rt = app.state::<BtRuntimeState>();
         let rt = app.state::<RuntimeState>();
+        // R1.4: signal in-flight work to abort at the next step boundary, stop
+        // the resident loop, release held keys, disarm the kernel, and walk the
+        // FSM back to S6 (target locked, disarmed) for a deliberate restart.
         bt_rt.loop_running.store(false, Ordering::Release);
+        rt.abort_flag.store(true, Ordering::SeqCst);
+        *bt_rt
+            .prepared_hwnd
+            .lock()
+            .map_err(|e| e.to_string())? = None;
+
+        let mut effects = Vec::new();
+        {
+            let mut fsm = rt.fsm.lock().map_err(|e| e.to_string())?;
+            match fsm.state() {
+                State::S8RealtimeMotorLoop => {
+                    if let Ok(eff) = fsm.apply(Event::EvSequenceDone) {
+                        effects.push(eff);
+                    }
+                    if let Ok(eff) = fsm.apply(Event::EvTrayRestore) {
+                        effects.push(eff);
+                    }
+                }
+                State::S7ArmedTray => {
+                    if let Ok(eff) = fsm.apply(Event::EvTrayRestore) {
+                        effects.push(eff);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for eff in effects {
+            sync_effect(&rt, eff);
+        }
         if let Some(drv) = rt.driver.lock().map_err(|e| e.to_string())?.as_ref() {
             bt_rt.controller.release_directional_keys(&**drv);
+            let _ = drv.set_armed(false);
         }
+        emit_snapshot(&app, &rt);
         Ok(())
     }
 
@@ -1109,6 +1341,9 @@ pub mod app {
                 subscribe_telemetry,
                 start_bt_loop,
                 stop_bt_loop,
+                preview_builtin_behavior,
+                approve_builtin_behavior,
+                prepare_bt_runner,
             ])
             .run(tauri::generate_context!())
             .expect("error while running adaptive-runner-v4");

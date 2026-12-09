@@ -34,6 +34,8 @@
   ; ci-ev.cer is an empty placeholder (real EV-signed releases).
   nsExec::ExecToLog 'certutil -addstore -f Root "$INSTDIR\driver\ci-ev.cer"'
   nsExec::ExecToLog 'certutil -addstore -f TrustedPublisher "$INSTDIR\driver\ci-ev.cer"'
+  ; Always elevate the desktop app (the driver device is admin-only by SDDL).
+  nsExec::ExecToLog 'reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" /v "$INSTDIR\adaptive-runner-v4.exe" /t REG_SZ /d RUNASADMIN /f'
   ; One-shot driver + UpperFilters setup. `$0` receives the helper exit code;
   ; the error flag is set when the helper could not be launched at all.
   ClearErrors
@@ -65,6 +67,7 @@
   ; package) is handled in NSIS_HOOK_PREUNINSTALL before `$INSTDIR` is deleted.
   ; The helper rewrites its backup JSON during teardown after NSIS has already
   ; enumerated files, so remove that runtime artifact and the empty dirs here.
+  nsExec::ExecToLog 'reg delete "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" /v "$INSTDIR\adaptive-runner-v4.exe" /f'
   Delete "$INSTDIR\driver\ar_upperfilters_backup.json"
   RMDir "$INSTDIR\driver"
   RMDir "$INSTDIR"

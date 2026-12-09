@@ -223,6 +223,26 @@ pub fn format_fsm_badge(state: State, paused: bool) -> &'static str {
     }
 }
 
+/// Resolves the BT loop HWND against the FSM-locked target (fail-closed).
+/// An empty configured HWND adopts the locked target; a configured value must match it exactly.
+pub fn resolve_bt_hwnd(configured: Option<&str>, locked_hwnd: u64) -> Result<u64, String> {
+    if locked_hwnd == 0 {
+        return Err("Target lock required before BT runner preparation".to_string());
+    }
+    match configured.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(locked_hwnd),
+        Some(raw) => {
+            let value = ar_run::bt::parse_hwnd_u64(raw).map_err(|e| e.to_string())?;
+            if value != locked_hwnd {
+                return Err(format!(
+                    "Configured BT HWND {raw} does not match locked target 0x{locked_hwnd:X}"
+                ));
+            }
+            Ok(value)
+        }
+    }
+}
+
 #[cfg(feature = "tauri-app")]
 pub struct BtRuntimeState {
     pub config: Mutex<BtConfig>,
@@ -230,6 +250,9 @@ pub struct BtRuntimeState {
     pub telemetry_channel: Mutex<Option<tauri::ipc::Channel<TelemetryFrame>>>,
     pub loop_running: Arc<AtomicBool>,
     pub raw_listener_started: AtomicBool,
+    /// HWND captured by a successful `prepare_bt_runner` call. `Some` means the
+    /// BT loop owns Caps Lock and the legacy sequence trigger must stay silent.
+    pub prepared_hwnd: Mutex<Option<u64>>,
 }
 
 #[cfg(feature = "tauri-app")]
@@ -241,6 +264,7 @@ impl Default for BtRuntimeState {
             telemetry_channel: Mutex::new(None),
             loop_running: Arc::new(AtomicBool::new(false)),
             raw_listener_started: AtomicBool::new(false),
+            prepared_hwnd: Mutex::new(None),
         }
     }
 }
@@ -508,5 +532,18 @@ mod tests {
         // UIPI alarm flag
         ctrl.uipi_alarm.store(true, Ordering::Release);
         assert!(ctrl.uipi_alarm.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn resolve_bt_hwnd_adopts_locked_when_unconfigured() {
+        assert_eq!(resolve_bt_hwnd(None, 0x1234), Ok(0x1234));
+        assert_eq!(resolve_bt_hwnd(Some("  "), 0x1234), Ok(0x1234));
+    }
+
+    #[test]
+    fn resolve_bt_hwnd_requires_exact_match_and_lock() {
+        assert_eq!(resolve_bt_hwnd(Some("0x1234"), 0x1234), Ok(0x1234));
+        assert!(resolve_bt_hwnd(Some("0x9999"), 0x1234).is_err());
+        assert!(resolve_bt_hwnd(None, 0).is_err());
     }
 }

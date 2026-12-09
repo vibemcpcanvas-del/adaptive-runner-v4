@@ -62,6 +62,9 @@ const els = {
   btnBtStart: $("btn-bt-start"),
   btnBtStop: $("btn-bt-stop"),
   btFsmBadge: $("bt-fsm-badge"),
+  btnBtApprove: $("btn-bt-approve"),
+  btnBtPrepare: $("btn-bt-prepare"),
+  btStatus: $("bt-status"),
   capslockLed: $("capslock-led"),
   uipiBadge: $("uipi-badge"),
   telNode: $("tel-node"),
@@ -582,10 +585,37 @@ async function saveBtConfig() {
 }
 
 els.btnBtSave?.addEventListener("click", saveBtConfig);
+els.btnBtApprove?.addEventListener("click", async () => {
+  if (!invoke) return;
+  await saveBtConfig();
+  try {
+    const snap = await invoke("approve_builtin_behavior", {
+      profilePath: els.btProfileInput.value.trim() || null,
+      treePath: els.btTreeInput.value.trim() || null,
+    });
+    if (snap) render(snap);
+    if (els.btStatus) els.btStatus.textContent = "Approved — now choose and lock the target window.";
+    setBanner("Built-in hunt behavior approved. Choose your game window in Target.", "ok");
+  } catch (err) {
+    setBanner(String(err), "error");
+  }
+});
+els.btnBtPrepare?.addEventListener("click", async () => {
+  if (!invoke) return;
+  try {
+    const msg = await invoke("prepare_bt_runner");
+    if (els.btStatus) els.btStatus.textContent = msg;
+    setBanner(msg, "ok");
+  } catch (err) {
+    setBanner(String(err), "error");
+  }
+});
 els.btnBtStart?.addEventListener("click", async () => {
   if (!invoke) return;
   await saveBtConfig();
   try {
+    const prepMsg = await invoke("prepare_bt_runner");
+    if (els.btStatus) els.btStatus.textContent = prepMsg;
     const msg = await invoke("start_bt_loop");
     setBanner(msg, "ok");
   } catch (err) {
@@ -625,6 +655,12 @@ async function bootstrap() {
         if (els.btProfileInput) els.btProfileInput.value = btConfigCache.profile_path || "";
         if (els.btTreeInput) els.btTreeInput.value = btConfigCache.tree_path || "";
       } catch (_) {}
+      try {
+        await invoke("preview_builtin_behavior");
+        if (els.btStatus) els.btStatus.textContent = "Built-in hunt bundle ready.";
+      } catch (e) {
+        if (els.btStatus) els.btStatus.textContent = `Built-in hunt unavailable: ${e}`;
+      }
       if (Channel) {
         const ch = new Channel();
         ch.onmessage = (frame) => renderTelemetry(frame);
