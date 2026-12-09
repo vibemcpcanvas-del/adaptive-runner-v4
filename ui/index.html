@@ -26,6 +26,7 @@
 
   <div id="status-banner" class="banner hidden" role="status" aria-live="polite">
     <span id="status-message"></span>
+    <button id="btn-banner-retry" class="text-button hidden" type="button">다시 확인</button>
     <button id="btn-dismiss-banner" class="banner-close" type="button" aria-label="Dismiss notification">×</button>
   </div>
 
@@ -317,6 +318,8 @@
             <button id="btn-bt-approve" type="button" class="secondary">Review &amp; approve built-in hunt</button>
             <button id="btn-bt-prepare" type="button" class="secondary">Prepare runner</button>
           </div>
+          <p id="bt-approve-hint" class="hint"></p>
+          <p id="bt-prepare-hint" class="hint"></p>
           <span id="bt-status" class="hint">Not approved</span>
           <div class="field">
             <label for="bt-profile-input">Hunt profile (JSON)</label>
@@ -331,6 +334,7 @@
             <button id="btn-bt-start" type="button" class="primary">Start hunt</button>
             <button id="btn-bt-stop" type="button" class="danger">Stop now</button>
           </div>
+          <p id="bt-start-hint" class="hint"></p>
           <div class="diagnostic-content">
             <span>BT state <code id="bt-fsm-badge">—</code></span>
             <span>Caps Lock <code id="capslock-led">—</code></span>
@@ -348,6 +352,7 @@
         <summary>Diagnostics</summary>
         <div class="diagnostic-content">
           <span>Engine state <code id="state-pill">S0DriverConnecting</code></span>
+          <span>BT FSM (raw) <code id="bt-fsm-raw">—</code></span>
           <span>Driver <code id="diagnostic-driver">Checking</code></span>
           <span>Input <code id="armed-badge">Disarmed</code></span>
           <span>Test mode <code id="testsigning-state">Checking</code></span>

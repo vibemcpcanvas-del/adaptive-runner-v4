@@ -65,6 +65,11 @@ const els = {
   btnBtApprove: $("btn-bt-approve"),
   btnBtPrepare: $("btn-bt-prepare"),
   btStatus: $("bt-status"),
+  btApproveHint: $("bt-approve-hint"),
+  btPrepareHint: $("bt-prepare-hint"),
+  btStartHint: $("bt-start-hint"),
+  btFsmRaw: $("bt-fsm-raw"),
+  bannerRetry: $("btn-banner-retry"),
   huntTarget: $("hunt-target"),
   huntStatus: $("hunt-status"),
   btnHuntPower: $("btn-hunt-power"),
@@ -85,6 +90,14 @@ const els = {
 };
 
 let btConfigCache = null;
+// prepare_bt_runner 성공 시에만 true. snapshot에 prepared 정보가 없어 프론트가 추적한다.
+let btPrepared = false;
+let btPreparedHwnd = null;
+
+function invalidateBtPrepared() {
+  btPrepared = false;
+  btPreparedHwnd = null;
+}
 
 
 const views = {
@@ -126,8 +139,15 @@ let renderedGroup = null;
 let bannerTimer = null;
 let commandPending = false;
 
-function setBanner(message, kind = "info") {
+let bannerRetryHandler = null;
+
+function setBanner(message, kind = "info", action = null) {
   window.clearTimeout(bannerTimer);
+  bannerRetryHandler = action?.handler || null;
+  if (els.bannerRetry) {
+    els.bannerRetry.classList.toggle("hidden", !action);
+    if (action) els.bannerRetry.textContent = action.label || "다시 확인";
+  }
   if (!message) {
     els.statusMessage.textContent = "";
     els.statusBanner.className = "banner hidden";
@@ -302,6 +322,47 @@ function updateTargetSummary() {
   els.selectedWindowIcon.textContent = (exeName(path).charAt(0) || "A").toUpperCase();
 }
 
+function btBlockers(snap) {
+  const state = snap?.state;
+  const ready = !!snap?.kernel_ready;
+  return {
+    approve: state !== "S1IdleEditing"
+      ? (state === "S5SequenceSaved" ? "Already approved — lock the game window in Target."
+        : state === "S9ErrorLocked" ? "Safety lock is active. Return to setup first."
+        : "Finish the current step first, then approve.")
+      : null,
+    prepare: !ready ? "Driver not connected. Check the checklist in Diagnostics."
+      : state === "S5SequenceSaved" ? "Approve done. Lock the game window in Target first."
+      : state !== "S6TargetLocked" ? "Lock the target window (step 3) before preparing."
+      : btPrepared ? "Runner is prepared. You can start the hunt."
+      : null,
+    start: state === "S8RealtimeMotorLoop" ? "Hunt is already running."
+      : !btPrepared ? "Prepare the runner first (step above)."
+      : !ready ? "Driver not connected. Check the checklist in Diagnostics."
+      : null,
+  };
+}
+
+function applyBtStepGates(snap) {
+  if (!snap) return;
+  if (btPrepared && (!snap.locked_target || String(snap.locked_target.hwnd) !== String(btPreparedHwnd))) {
+    invalidateBtPrepared();
+  }
+  const blockers = btBlockers(snap);
+  const pending = commandPending;
+  const set = (btn, hint, reason) => {
+    if (!btn) return;
+    btn.disabled = pending || !!reason;
+    btn.setAttribute("aria-describedby", hint?.id || "");
+    if (hint) hint.textContent = pending ? "" : (reason || "");
+  };
+  set(els.btnBtApprove, els.btApproveHint, blockers.approve);
+  set(els.btnBtPrepare, els.btPrepareHint, blockers.prepare);
+  set(els.btnBtStart, els.btStartHint, blockers.start);
+  if (els.btnBtSave) els.btnBtSave.disabled = pending;
+  if (els.btnBtStop) els.btnBtStop.disabled = pending;
+}
+
 function render(snap) {
   if (!snap) return;
   currentSnap = snap;
@@ -404,6 +465,7 @@ function render(snap) {
   }
 
   updateTargetSummary();
+  applyBtStepGates(snap);
 }
 
 function setBusy(button, busy) {
@@ -427,7 +489,7 @@ async function runCommand(cmd, args = {}, successMsg = "", button = null) {
     if (successMsg) setBanner(successMsg);
     return snap;
   } catch (err) {
-    setBanner(mapCommandError(err), "error");
+    setBanner(mapCommandError(err), "error", retryForError(err));
     return null;
   } finally {
     commandPending = false;
@@ -466,6 +528,13 @@ async function refreshWindows() {
 }
 
 els.btnDismissBanner.addEventListener("click", () => setBanner(""));
+els.bannerRetry?.addEventListener("click", async () => {
+  if (!bannerRetryHandler || commandPending) return;
+  const handler = bannerRetryHandler;
+  els.bannerRetry.disabled = true;
+  try { await handler(); }
+  finally { els.bannerRetry.disabled = false; }
+});
 
 els.intentForm.addEventListener("submit", (event) => {
   event.preventDefault();
@@ -574,9 +643,24 @@ els.btnArm.addEventListener("click", () => {
 });
 
 
+function describeFsmBadge(frame) {
+  const raw = String(frame?.fsm_state || "");
+  if (raw.includes("RUNNING")) return { text: "실행 중", cls: "is-running" };
+  if (raw.includes("PAUSED")) return { text: "일시정지됨 — Caps Lock을 눌러 재개", cls: "is-paused" };
+  if (raw.includes("ARMED")) return { text: "대기 중 — 게임 창을 클릭하고 Caps Lock을 누르세요", cls: "is-armed" };
+  if (raw.includes("LOCKED") || frame?.uipi_alarm) return { text: "차단됨 — 안전 잠금/권한을 확인하세요", cls: "is-blocked" };
+  if (raw === "S1" || raw === "") return { text: "준비 안 됨 — 승인·잠금·준비를 마치세요", cls: "" };
+  return { text: "확인 중", cls: "" };
+}
+
 function renderTelemetry(frame) {
   if (!frame) return;
-  if (els.btFsmBadge) els.btFsmBadge.textContent = frame.fsm_state;
+  if (els.btFsmBadge) {
+    const view = describeFsmBadge(frame);
+    els.btFsmBadge.textContent = view.text;
+    els.btFsmBadge.className = view.cls;
+  }
+  if (els.btFsmRaw) els.btFsmRaw.textContent = frame.fsm_state || "—";
   if (els.capslockLed) els.capslockLed.textContent = frame.capslock_on ? "CAPS ON" : "CAPS OFF";
   if (els.uipiBadge) els.uipiBadge.classList.toggle("hidden", !frame.uipi_alarm);
   if (els.telNode) els.telNode.textContent = frame.active_node || "-";
@@ -613,58 +697,56 @@ async function saveBtConfig() {
     setBanner("Hunt settings saved.", "ok");
     return btConfigCache;
   } catch (err) {
-    setBanner(mapCommandError(err), "error");
+    setBanner(mapCommandError(err), "error", retryForError(err));
     return null;
   }
 }
 
-els.btnBtSave?.addEventListener("click", saveBtConfig);
-els.btnBtApprove?.addEventListener("click", async () => {
-  if (!invoke) return;
+async function runBtStep(button, fn) {
+  if (!invoke || commandPending) return null;
+  commandPending = true;
+  setBusy(button, true);
+  applyBtStepGates(currentSnap);
+  try { return await fn(); }
+  catch (err) { setBanner(mapCommandError(err), "error", retryForError(err)); return null; }
+  finally {
+    commandPending = false;
+    setBusy(button, false);
+    applyBtStepGates(currentSnap);
+  }
+}
+
+els.btnBtSave?.addEventListener("click", () => runBtStep(els.btnBtSave, async () => { await saveBtConfig(); }));
+els.btnBtApprove?.addEventListener("click", () => runBtStep(els.btnBtApprove, async () => {
   await saveBtConfig();
-  try {
-    const snap = await invoke("approve_builtin_behavior", {
-      profilePath: els.btProfileInput.value.trim() || null,
-      treePath: els.btTreeInput.value.trim() || null,
-    });
-    if (snap) render(snap);
-    if (els.btStatus) els.btStatus.textContent = "Approved — now choose and lock the target window.";
-    setBanner("Built-in hunt behavior approved. Choose your game window in Target.", "ok");
-  } catch (err) {
-    setBanner(mapCommandError(err), "error");
+  const snap = await invoke("approve_builtin_behavior", {
+    profilePath: els.btProfileInput.value.trim() || null,
+    treePath: els.btTreeInput.value.trim() || null,
+  });
+  invalidateBtPrepared();
+  if (snap) render(snap);
+  if (els.btStatus) els.btStatus.textContent = "Approved — now choose and lock the target window.";
+  setBanner("Built-in hunt behavior approved. Choose your game window in Target.", "ok");
+}));
+els.btnBtPrepare?.addEventListener("click", () => runBtStep(els.btnBtPrepare, async () => {
+  const msg = await invoke("prepare_bt_runner");
+  const locked = currentSnap?.locked_target;
+  if (currentSnap?.state === "S6TargetLocked" && locked) {
+    btPrepared = true;
+    btPreparedHwnd = locked.hwnd;
   }
-});
-els.btnBtPrepare?.addEventListener("click", async () => {
-  if (!invoke) return;
-  try {
-    const msg = await invoke("prepare_bt_runner");
-    if (els.btStatus) els.btStatus.textContent = msg;
-    setBanner(msg, "ok");
-  } catch (err) {
-    setBanner(mapCommandError(err), "error");
-  }
-});
-els.btnBtStart?.addEventListener("click", async () => {
-  if (!invoke) return;
-  await saveBtConfig();
-  try {
-    const prepMsg = await invoke("prepare_bt_runner");
-    if (els.btStatus) els.btStatus.textContent = prepMsg;
-    const msg = await invoke("start_bt_loop");
-    setBanner(msg, "ok");
-  } catch (err) {
-    setBanner(mapCommandError(err), "error");
-  }
-});
-els.btnBtStop?.addEventListener("click", async () => {
-  if (!invoke) return;
-  try {
-    await invoke("stop_bt_loop");
-    setBanner("Hunt stopped and all held keys were released.", "info");
-  } catch (err) {
-    setBanner(mapCommandError(err), "error");
-  }
-});
+  if (els.btStatus) els.btStatus.textContent = msg;
+  setBanner(msg, "ok");
+}));
+els.btnBtStart?.addEventListener("click", () => runBtStep(els.btnBtStart, async () => {
+  const msg = await invoke("start_bt_loop");
+  setBanner(msg, "ok");
+}));
+els.btnBtStop?.addEventListener("click", () => runBtStep(els.btnBtStop, async () => {
+  await invoke("stop_bt_loop");
+  invalidateBtPrepared();
+  setBanner("Hunt stopped and all held keys were released.", "info");
+}));
 
 
 function mapCommandError(err) {
@@ -696,6 +778,35 @@ function mapCommandError(err) {
   return raw;
 }
 
+function retryForError(err) {
+  const raw = String(err ?? "").toLowerCase();
+  const driverish =
+    raw.includes("driver handle invalid") || raw.includes("driver not connected") ||
+    raw.includes("driverconnectfailed") || raw.includes("fail-closed") ||
+    raw.includes("bcdedit failed") || raw.includes("devicenotfound");
+  if (!driverish) return null;
+  return { label: "드라이버 다시 확인", handler: retryDriverChecklist };
+}
+
+async function retryDriverChecklist() {
+  if (!invoke || commandPending) return;
+  commandPending = true;
+  try {
+    const snap = await invoke("get_snapshot");
+    render(snap);
+    await refreshTestsigning();
+    const diag = $("diagnostics");
+    if (diag) diag.open = true;
+    if (snap.kernel_ready) setBanner("드라이버에 다시 연결됐습니다. 준비 단계를 이어서 진행하세요.", "ok");
+    else setBanner("아직 드라이버에 연결되지 않았습니다. 관리자 실행·재부팅·테스트서명을 확인하세요.", "error", retryForError("driver not connected"));
+  } catch (err) {
+    setBanner(mapCommandError(err), "error", retryForError(err));
+  } finally {
+    commandPending = false;
+    applyBtStepGates(currentSnap);
+  }
+}
+
 async function setHuntPower(on) {
   if (!invoke) return;
   if (!on) {
@@ -703,7 +814,7 @@ async function setHuntPower(on) {
       await invoke("stop_bt_loop");
       setBanner("사냥이 정지되고 무장이 해제됐습니다. 창은 잠긴 상태로 남아 있습니다.", "info");
     } catch (err) {
-      setBanner(mapCommandError(err), "error");
+      setBanner(mapCommandError(err), "error", retryForError(err));
     }
     return;
   }
@@ -727,7 +838,7 @@ async function setHuntPower(on) {
     }
     setBanner(`${prepMsg} ${msg}`, "ok");
   } catch (err) {
-    setBanner(mapCommandError(err), "error");
+    setBanner(mapCommandError(err), "error", retryForError(err));
   }
 }
 
@@ -765,7 +876,7 @@ els.btnTestmodeToggle?.addEventListener("click", async () => {
     setBanner(result, "ok");
     await refreshTestsigning();
   } catch (err) {
-    setBanner(mapCommandError(err), "error");
+    setBanner(mapCommandError(err), "error", retryForError(err));
   }
 });
 

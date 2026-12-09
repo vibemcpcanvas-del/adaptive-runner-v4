@@ -364,3 +364,7 @@ kbd { display: inline-block; border: 1px solid var(--border-strong); border-bott
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
 }
+
+#bt-fsm-badge.is-running { background: var(--ok-soft); color: var(--ok); }
+#bt-fsm-badge.is-paused, #bt-fsm-badge.is-armed { background: var(--warn-soft); color: var(--warn); }
+#bt-fsm-badge.is-blocked { background: var(--danger-soft); color: var(--danger); }

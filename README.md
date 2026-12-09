@@ -53,11 +53,7 @@ The bundler embeds exactly the payload staged in `src-tauri/driver-package/` (ma
 
 ## Auto-hunt (Behavior Tree)
 
-The bundled Maple Hunter Live behavior runs as a resident behavior-tree loop:
-approve it in **Run → Auto-hunt (Advanced)**, lock the target window, prepare
-the runner, minimize & arm, then press the physical Caps Lock key. See
-[`docs/BT-AUTOHUNT.md`](docs/BT-AUTOHUNT.md) for the flow, bundled data layout,
-and safety invariants.
+자동 사냥 시작 경로는 Create 뷰 상단의 **Auto-hunt 헌트 카드**입니다: `Turn hunt on`을 누르면 내장 Maple Hunter Live 동작이 승인되고(S1→S5), Target 단계에서 게임 창을 잠근 뒤(S6) 다시 켜면 준비 게이트를 통과해 사냥 루프가 시작되며, 이후 Run 뷰에서 **Minimize & arm**을 누르고 게임 창을 클릭한 뒤 물리 Caps Lock을 눌러 실행합니다(S7→S8, 재누름 일시정지/재개, Esc 정지·S6 무장 해제 복귀). 프로파일/트리 경로 입력 같은 고급 설정은 모든 화면 footer의 **Auto-hunt (Advanced)** 패널에서만 다룹니다. 자세한 흐름·번들 데이터 레이아웃·안전 불변조건은 [`docs/BT-AUTOHUNT.md`](docs/BT-AUTOHUNT.md)를 참고하세요.
 
 ## Verification
 
