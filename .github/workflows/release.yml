@@ -56,7 +56,7 @@ jobs:
       - name: Cache tauri-cli binary
         uses: actions/cache@v4
         with:
-          path: C:\Users\runneradmin\.cargo\bin\tauri-cli.exe
+          path: .cache/tauri-cli
           key: tauri-cli-v1-${{ github.run_id }}
           restore-keys: |
             tauri-cli-v1-
@@ -377,11 +377,19 @@ jobs:
         shell: pwsh
         run: |
           $tauriCli = "C:\Users\runneradmin\.cargo\bin\tauri-cli.exe"
-          if (Test-Path -LiteralPath $tauriCli) {
-            Write-Host "Using cached tauri-cli: $tauriCli"
+          $cachedCli = ".cache/tauri-cli/tauri-cli.exe"
+          if (Test-Path -LiteralPath $cachedCli) {
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $tauriCli) | Out-Null
+            Copy-Item -LiteralPath $cachedCli -Destination $tauriCli -Force
+            Copy-Item -LiteralPath $cachedCli -Destination "C:\Users\runneradmin\.cargo\bin\cargo-tauri.exe" -Force
+            Write-Host "Using cached tauri-cli: $cachedCli"
+          } elseif (Test-Path -LiteralPath $tauriCli) {
+            Write-Host "Using installed tauri-cli: $tauriCli"
           } else {
             cargo install tauri-cli --locked --version "^2"
             if ($LASTEXITCODE -ne 0) { throw "tauri-cli install failed with exit code $LASTEXITCODE" }
+            New-Item -ItemType Directory -Force -Path ".cache/tauri-cli" | Out-Null
+            Copy-Item -LiteralPath $tauriCli -Destination $cachedCli -Force
           }
 
           Push-Location src-tauri

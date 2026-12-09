@@ -28,6 +28,7 @@ dist/
 src-tauri/gen/
 src-tauri/driver-package/
 src-tauri/hunt-data/
+.cache/
 driver/packages/
 driver/x64/
 driver/ar_hid_filter/
