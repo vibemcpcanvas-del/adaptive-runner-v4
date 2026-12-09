@@ -3,7 +3,7 @@
 The bundled **Maple Hunter Live** behavior runs as a resident behavior-tree loop
 in-process (`ar-run` BT engine + `MapleHunterSensorPack`). It ships in the
 installer under `targets/maple-hunter/` (profiles, trees, sequences, fixtures)
-and is selected from **Run → Auto-hunt (Advanced)** — no file paths to type.
+and is selected from the **Auto-hunt (Advanced)** panel in the app footer (visible on every screen) — no file paths to type.
 
 ## Flow
 

@@ -273,7 +273,24 @@
           <p>Then press Caps Lock in your target app</p>
         </div>
 
-        <details id="bt-advanced" class="advanced-target">
+        
+      </div>
+    </section>
+
+    <section id="view-error" class="workspace-view hidden" aria-labelledby="error-title">
+      <div class="card focused-card recovery-card">
+        <span class="recovery-icon" aria-hidden="true"><svg viewBox="0 0 28 28" fill="none"><path d="M14 8v7m0 4h.01" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="14" cy="14" r="11" stroke="currentColor" stroke-width="1.7"/></svg></span>
+        <p class="eyebrow">SAFETY LOCK ACTIVE</p>
+        <h2 id="error-title">The automation has stopped safely.</h2>
+        <p id="error-text">No input is being sent. Unlock to return to setup.</p>
+        <div class="recovery-help"><strong>What happens next?</strong><p>Your saved automations and stored credentials are safe. Review the reason above, then unlock when you’re ready to start again.</p></div>
+        <button id="btn-unlock" type="button" class="primary large">Return to setup</button>
+      </div>
+    </section>
+
+    <footer class="app-footer">
+      <span><svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 1.5 13.5 4v4c0 3-2.4 5.2-5.5 6.5C4.9 13.2 2.5 11 2.5 8V4L8 1.5Z" stroke="currentColor" stroke-width="1.2"/><path d="m5.5 8 1.6 1.6L10.8 6" stroke="currentColor" stroke-width="1.2"/></svg>Local, private, and always under your control</span>
+      <details id="bt-advanced" class="advanced-target">
           <summary>Auto-hunt (Behavior Tree) <span>Advanced</span></summary>
           <p class="hint">Resident hunting loop. Set the sensor profile and behavior tree, lock your target above, then start. Physical Caps Lock pauses/resumes; Esc stops immediately.</p>
           <p class="hint">Bundled "Maple Hunter Live" behavior ships with the app. Approve it once, lock the game window in the Target step, then Prepare the runner below.</p>
@@ -308,23 +325,6 @@
           <span id="uipi-badge" class="hidden">UIPI alarm</span>
           <ul id="tel-drift-log"></ul>
         </details>
-
-      </div>
-    </section>
-
-    <section id="view-error" class="workspace-view hidden" aria-labelledby="error-title">
-      <div class="card focused-card recovery-card">
-        <span class="recovery-icon" aria-hidden="true"><svg viewBox="0 0 28 28" fill="none"><path d="M14 8v7m0 4h.01" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="14" cy="14" r="11" stroke="currentColor" stroke-width="1.7"/></svg></span>
-        <p class="eyebrow">SAFETY LOCK ACTIVE</p>
-        <h2 id="error-title">The automation has stopped safely.</h2>
-        <p id="error-text">No input is being sent. Unlock to return to setup.</p>
-        <div class="recovery-help"><strong>What happens next?</strong><p>Your saved automations and stored credentials are safe. Review the reason above, then unlock when you’re ready to start again.</p></div>
-        <button id="btn-unlock" type="button" class="primary large">Return to setup</button>
-      </div>
-    </section>
-
-    <footer class="app-footer">
-      <span><svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 1.5 13.5 4v4c0 3-2.4 5.2-5.5 6.5C4.9 13.2 2.5 11 2.5 8V4L8 1.5Z" stroke="currentColor" stroke-width="1.2"/><path d="m5.5 8 1.6 1.6L10.8 6" stroke="currentColor" stroke-width="1.2"/></svg>Local, private, and always under your control</span>
       <details id="diagnostics">
         <summary>Diagnostics</summary>
         <div class="diagnostic-content">
