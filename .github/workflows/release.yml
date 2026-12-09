@@ -352,11 +352,8 @@ jobs:
             }
           }
 
-      - name: Build the one-click NSIS installer (app + KMDF driver)
-        id: bundle_installer
+      - name: Stage installer payload
         shell: pwsh
-        env:
-          CLOUD_HSM_SIGN_CMD: ${{ secrets.CLOUD_HSM_SIGN_CMD }}
         run: |
           ./scripts/stage-installer-package.ps1 `
             -DriverSourceDirs @("release-artifacts", "ar_drv_pkg", "driver/x64/Release/ar_hid_filter") `
@@ -364,6 +361,21 @@ jobs:
             -Destination "src-tauri/driver-package" `
             -RequireSigned
 
+      - name: Build and sign app binary
+        shell: pwsh
+        env:
+          CLOUD_HSM_SIGN_CMD: ${{ secrets.CLOUD_HSM_SIGN_CMD }}
+        run: |
+          cargo build --manifest-path src-tauri/Cargo.toml --release --bin adaptive-runner-v4
+          if ($LASTEXITCODE -ne 0) { throw "App binary build failed with exit code $LASTEXITCODE" }
+          $appExe = Get-Item "src-tauri/target/release/adaptive-runner-v4.exe"
+          ./scripts/sign-ev.ps1 -Path $appExe.FullName
+          Copy-Item -LiteralPath $appExe.FullName -Destination "release-artifacts/adaptive-runner-v4.exe" -Force
+
+      - name: Bundle NSIS installer (app + KMDF driver)
+        id: bundle_installer
+        shell: pwsh
+        run: |
           $tauriCli = "C:\Users\runneradmin\.cargo\bin\tauri-cli.exe"
           if (Test-Path -LiteralPath $tauriCli) {
             Write-Host "Using cached tauri-cli: $tauriCli"
@@ -372,18 +384,9 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "tauri-cli install failed with exit code $LASTEXITCODE" }
           }
 
-          # Build the app binary first (no bundling yet), sign it below, then run
-          # a single tauri build so the NSIS installer embeds the signed binary.
-          cargo build --manifest-path src-tauri/Cargo.toml --release --bin adaptive-runner-v4
-          if ($LASTEXITCODE -ne 0) { throw "App binary build failed with exit code $LASTEXITCODE" }
-
-          $appExe = Get-Item "src-tauri/target/release/adaptive-runner-v4.exe"
-
-          ./scripts/sign-ev.ps1 -Path $appExe.FullName
-          Copy-Item -LiteralPath $appExe.FullName -Destination "release-artifacts/adaptive-runner-v4.exe" -Force
-
           Push-Location src-tauri
           cargo tauri build --bundles nsis
+          if ($LASTEXITCODE -ne 0) { throw "cargo tauri build failed with exit code $LASTEXITCODE" }
           Pop-Location
 
           $setup = Get-ChildItem -Path "src-tauri/target" -Recurse -Filter "*-setup.exe" -ErrorAction SilentlyContinue |
