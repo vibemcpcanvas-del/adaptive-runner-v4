@@ -376,20 +376,19 @@ jobs:
         id: bundle_installer
         shell: pwsh
         run: |
-          $tauriCli = "C:\Users\runneradmin\.cargo\bin\tauri-cli.exe"
-          $cachedCli = ".cache/tauri-cli/tauri-cli.exe"
+          $cargoTauri = "C:\Users\runneradmin\.cargo\bin\cargo-tauri.exe"
+          $cachedCli = ".cache/tauri-cli/cargo-tauri.exe"
           if (Test-Path -LiteralPath $cachedCli) {
-            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $tauriCli) | Out-Null
-            Copy-Item -LiteralPath $cachedCli -Destination $tauriCli -Force
-            Copy-Item -LiteralPath $cachedCli -Destination "C:\Users\runneradmin\.cargo\bin\cargo-tauri.exe" -Force
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $cargoTauri) | Out-Null
+            Copy-Item -LiteralPath $cachedCli -Destination $cargoTauri -Force
             Write-Host "Using cached tauri-cli: $cachedCli"
-          } elseif (Test-Path -LiteralPath $tauriCli) {
-            Write-Host "Using installed tauri-cli: $tauriCli"
+          } elseif (Test-Path -LiteralPath $cargoTauri) {
+            Write-Host "Using installed tauri-cli: $cargoTauri"
           } else {
             cargo install tauri-cli --locked --version "^2"
             if ($LASTEXITCODE -ne 0) { throw "tauri-cli install failed with exit code $LASTEXITCODE" }
             New-Item -ItemType Directory -Force -Path ".cache/tauri-cli" | Out-Null
-            Copy-Item -LiteralPath $tauriCli -Destination $cachedCli -Force
+            Copy-Item -LiteralPath $cargoTauri -Destination $cachedCli -Force
           }
 
           Push-Location src-tauri
