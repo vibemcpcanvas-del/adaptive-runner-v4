@@ -56,6 +56,7 @@ flags (rune/modal), and a drift log (predicted vs observed ms).
 - **"Driver unavailable" after install** — the PS/2 filter stack activates on
   reboot; reboot, then launch the app as administrator (the installer sets the
   RunAsAdmin flag automatically).
+- **Test mode on/off** — Diagnostics (footer) shows the current test-signing state with a toggle. Turning it off takes effect after reboot and disables the tester-signed driver; use it before playing other games and turn it back on for Adaptive Runner.
 - **Driver blocked at boot (CodeIntegrity 3004)** — tester-signed builds need
   test-signing on this machine (`bcdedit /set testsigning on`, Secure Boot off)
   or a production attestation-signed release (see `docs/ROADMAP.md` R3).

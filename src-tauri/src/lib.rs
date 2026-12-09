@@ -14,6 +14,39 @@ pub mod sequence_store;
 pub mod state_machine;
 pub mod window_picker;
 
+/// Parses the `testsigning` line of `bcdedit /enum {current}` output.
+pub fn parse_testsigning_output(output: &str) -> Option<bool> {
+    for line in output.lines() {
+        let lowered = line.trim().to_lowercase();
+        if let Some(rest) = lowered.strip_prefix("testsigning") {
+            match rest.trim() {
+                "yes" => return Some(true),
+                "no" => return Some(false),
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_testsigning_output;
+
+    #[test]
+    fn parses_testsigning_states() {
+        assert_eq!(
+            parse_testsigning_output("identifier {current}\ntestsigning             Yes\n"),
+            Some(true)
+        );
+        assert_eq!(
+            parse_testsigning_output("testsigning             No"),
+            Some(false)
+        );
+        assert_eq!(parse_testsigning_output("nothing here"), None);
+    }
+}
+
 #[cfg(feature = "tauri-app")]
 pub mod app {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -632,6 +665,47 @@ pub mod app {
             ensure_trigger_listener(app);
         }
         Ok(snapshot(&rt))
+    }
+
+    fn run_bcdedit(args: &[&str]) -> Result<String, String> {
+        let out = std::process::Command::new("bcdedit")
+            .args(args)
+            .output()
+            .map_err(|e| format!("Failed to run bcdedit: {e}"))?;
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        if out.status.success() {
+            Ok(text)
+        } else {
+            Err(format!(
+                "bcdedit failed (exit {}): {}",
+                out.status.code().unwrap_or(-1),
+                text.trim()
+            ))
+        }
+    }
+
+    /// Current Windows test-signing state (Diagnostics toggle). Requires the app
+    /// to run elevated, which the installer flag normally guarantees.
+    #[tauri::command]
+    async fn get_testsigning_state() -> Result<bool, String> {
+        let text = run_bcdedit(&["/enum", "{current}"])?;
+        crate::parse_testsigning_output(&text)
+            .ok_or_else(|| "Could not determine test-signing state from bcdedit output".to_string())
+    }
+
+    /// Turns Windows test-signing on/off. Takes effect after reboot; turning it
+    /// off makes the tester-signed driver unloadable until it is on again (or a
+    /// production-signed release is used) — the UI confirms before calling.
+    #[tauri::command]
+    async fn set_testsigning(enabled: bool) -> Result<String, String> {
+        run_bcdedit(&["/set", "testsigning", if enabled { "on" } else { "off" }])?;
+        Ok(if enabled {
+            "Test mode will be ON after reboot.".to_string()
+        } else {
+            "Test mode will be OFF after reboot. The Adaptive Runner driver will not load after reboot until test mode is on again."
+                .to_string()
+        })
     }
 
     fn derive_platform_root(profile_path: &str) -> Option<std::path::PathBuf> {
@@ -1344,6 +1418,8 @@ pub mod app {
                 preview_builtin_behavior,
                 approve_builtin_behavior,
                 prepare_bt_runner,
+                get_testsigning_state,
+                set_testsigning,
             ])
             .run(tauri::generate_context!())
             .expect("error while running adaptive-runner-v4");

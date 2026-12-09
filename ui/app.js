@@ -65,6 +65,8 @@ const els = {
   btnBtApprove: $("btn-bt-approve"),
   btnBtPrepare: $("btn-bt-prepare"),
   btStatus: $("bt-status"),
+  testsigningState: $("testsigning-state"),
+  btnTestmodeToggle: $("btn-testmode-toggle"),
   capslockLed: $("capslock-led"),
   uipiBadge: $("uipi-badge"),
   telNode: $("tel-node"),
@@ -632,6 +634,37 @@ els.btnBtStop?.addEventListener("click", async () => {
   }
 });
 
+let testsigningCache = null;
+
+async function refreshTestsigning() {
+  if (!invoke) return;
+  try {
+    testsigningCache = await invoke("get_testsigning_state");
+    if (els.testsigningState) els.testsigningState.textContent = testsigningCache ? "On" : "Off";
+    if (els.btnTestmodeToggle) {
+      els.btnTestmodeToggle.textContent = testsigningCache ? "Turn test mode off" : "Turn test mode on";
+    }
+  } catch (_) {
+    if (els.testsigningState) els.testsigningState.textContent = "Unknown";
+  }
+}
+
+els.btnTestmodeToggle?.addEventListener("click", async () => {
+  if (!invoke || testsigningCache === null) return;
+  const enabling = !testsigningCache;
+  const message = enabling
+    ? "Turn Windows test mode ON? Takes effect after reboot. Required for the tester-signed Adaptive Runner driver."
+    : "Turn Windows test mode OFF? Takes effect after reboot. The Adaptive Runner driver will not load afterwards until test mode is on again — use this before playing other games.";
+  if (!window.confirm(message)) return;
+  try {
+    const result = await invoke("set_testsigning", { enabled: enabling });
+    setBanner(result, "ok");
+    await refreshTestsigning();
+  } catch (err) {
+    setBanner(String(err), "error");
+  }
+});
+
 els.btnUnlock.addEventListener("click", () => {
   runCommand("unlock_reset", {}, "Unlocked. You can safely create a new automation.", els.btnUnlock);
 });
@@ -650,6 +683,7 @@ async function bootstrap() {
     try {
       render(await invoke("get_snapshot"));
       await refreshWindows();
+      await refreshTestsigning();
       try {
         btConfigCache = await invoke("get_bt_config");
         if (els.btProfileInput) els.btProfileInput.value = btConfigCache.profile_path || "";
