@@ -90,6 +90,21 @@ foreach ($sub in @("profiles", "trees", "sequences", "fixtures")) {
     Write-Host "Staged hunt data $sub -> $dstDir"
 }
 
+# Tester-mode CI certificate (public half only). Present only when sign-ev.ps1
+# used its ephemeral fallback; real EV signing needs no shipped certificate.
+$certDst = Join-Path $Destination "ci-ev.cer"
+$certCandidates = @()
+if ($env:RUNNER_TEMP) { $certCandidates += (Join-Path $env:RUNNER_TEMP "ci-ev.cer") }
+$certCandidates += "release-artifacts/ci-ev.cer"
+$certSrc = $certCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+if ($certSrc) {
+    Copy-Item -LiteralPath $certSrc -Destination $certDst -Force
+    Write-Host "Staged tester certificate from $certSrc"
+} else {
+    New-Item -ItemType File -Force -Path $certDst | Out-Null
+    Write-Warning "No CI tester certificate found; staged empty placeholder ci-ev.cer (installer import will no-op)."
+}
+
 Write-Host "Installer payload ready in ${Destination}:"
 Get-ChildItem -LiteralPath $Destination -File | ForEach-Object {
     Write-Host ("  {0}  ({1} bytes)" -f $_.Name, $_.Length)

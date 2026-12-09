@@ -83,6 +83,12 @@ if ([string]::IsNullOrWhiteSpace($signCmd)) {
         $thumbprint = $ephemeralCert.Thumbprint
         Set-Content -LiteralPath $thumbprintFile -Value $thumbprint
     }
+    # Export the public half so the installer can ship it and import it into
+    # the machine trust stores at install time (tester-mode driver validation).
+    $ciCert = Get-Item "Cert:\CurrentUser\My\$thumbprint" -ErrorAction SilentlyContinue
+    if ($ciCert) {
+        Export-Certificate -Cert $ciCert -FilePath (Join-Path $tempDir "ci-ev.cer") -Force | Out-Null
+    }
     $signtoolExe = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" |
         Sort-Object FullName -Descending |
         Select-Object -First 1 -ExpandProperty FullName

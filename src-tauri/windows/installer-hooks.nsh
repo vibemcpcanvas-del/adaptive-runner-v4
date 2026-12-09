@@ -29,6 +29,11 @@
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
+  ; Tester mode: trust the bundled ephemeral CI certificate first, otherwise
+  ; pnputil rejects the self-signed driver catalog. No-ops when the shipped
+  ; ci-ev.cer is an empty placeholder (real EV-signed releases).
+  nsExec::ExecToLog 'certutil -addstore -f Root "$INSTDIR\driver\ci-ev.cer"'
+  nsExec::ExecToLog 'certutil -addstore -f TrustedPublisher "$INSTDIR\driver\ci-ev.cer"'
   ; One-shot driver + UpperFilters setup. `$0` receives the helper exit code;
   ; the error flag is set when the helper could not be launched at all.
   ClearErrors
