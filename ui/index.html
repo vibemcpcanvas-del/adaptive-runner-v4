@@ -64,6 +64,25 @@
     </nav>
 
     <section id="view-create" class="workspace-view create-layout" aria-labelledby="create-title">
+      <div class="card hunt-card">
+        <div class="section-heading">
+          <span class="section-icon violet" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M5 4l14 8-14 8V4Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+          </span>
+          <div>
+            <h2>Auto-hunt</h2>
+            <p>One switch starts the bundled hunt behavior in your locked game window.</p>
+          </div>
+        </div>
+        <div class="hunt-row"><span>Profile</span><strong>Maple Hunter Live</strong></div>
+        <div class="hunt-row"><span>Target</span><strong id="hunt-target">Not locked yet</strong></div>
+        <div class="hunt-row">
+          <span>Operation</span>
+          <button id="btn-hunt-power" type="button" class="primary">Turn hunt on</button>
+        </div>
+        <p id="hunt-status" class="hint">Approve the built-in hunt, lock your game window, then turn hunt on.</p>
+      </div>
+
       <div class="card editor-card">
         <div class="section-heading">
           <span class="section-icon violet" aria-hidden="true">
@@ -332,8 +351,13 @@
           <span>Driver <code id="diagnostic-driver">Checking</code></span>
           <span>Input <code id="armed-badge">Disarmed</code></span>
           <span>Test mode <code id="testsigning-state">Checking</code></span>
+          <div id="driver-checklist" class="diagnostic-content hidden">
+            <span>Driver <code id="checklist-driver">Disconnected</code> — reinstall, then reboot once</span>
+            <span>Test mode <code id="checklist-testmode">Unknown</code> — required for the tester driver</span>
+            <span>Administrator <code>Start-menu shortcut</code> — the app auto-elevates</span>
+          </div>
           <button id="btn-testmode-toggle" type="button" class="secondary">…</button>
-          <span class="hint">Test mode is required for the tester-signed driver. Turn it off (then reboot) before playing other games.</span>
+          <span class="hint">Test mode is required for the tester-signed driver. Turn it off (then reboot) before playing other games. Some anti-cheat systems may block or restrict games while a kernel filter driver is loaded; test mode itself is unrelated to account bans.</span>
         </div>
       </details>
     </footer>

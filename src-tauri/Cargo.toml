@@ -1,7 +1,7 @@
 [package]
 name = "adaptive-runner-v4"
 default-run = "adaptive-runner-v4"
-version = "4.4.21"
+version = "4.4.22"
 description = "Deterministic KMDF-backed human-paced input runner (clean-start v4)"
 edition = "2021"
 license = "MIT OR Apache-2.0"

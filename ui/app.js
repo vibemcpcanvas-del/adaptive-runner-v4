@@ -65,6 +65,12 @@ const els = {
   btnBtApprove: $("btn-bt-approve"),
   btnBtPrepare: $("btn-bt-prepare"),
   btStatus: $("bt-status"),
+  huntTarget: $("hunt-target"),
+  huntStatus: $("hunt-status"),
+  btnHuntPower: $("btn-hunt-power"),
+  driverChecklist: $("driver-checklist"),
+  checklistDriver: $("checklist-driver"),
+  checklistTestmode: $("checklist-testmode"),
   testsigningState: $("testsigning-state"),
   btnTestmodeToggle: $("btn-testmode-toggle"),
   capslockLed: $("capslock-led"),
@@ -349,6 +355,32 @@ function render(snap) {
     els.exeInput.value = snap.locked_target.exe_path;
   }
 
+  if (els.huntTarget) {
+    els.huntTarget.textContent = snap.locked_target
+      ? `${exeName(snap.locked_target.exe_path)} · HWND ${snap.locked_target.hwnd}`
+      : "Not locked yet";
+  }
+  if (els.btnHuntPower) {
+    els.btnHuntPower.textContent = snap.state === "S8RealtimeMotorLoop" ? "Turn hunt off" : "Turn hunt on";
+    els.btnHuntPower.disabled = commandPending;
+  }
+  if (els.huntStatus) {
+    const huntHints = {
+      S1IdleEditing: "Turn hunt on: we approve the built-in behavior, then you lock the game window.",
+      S5SequenceSaved: "Approved. Choose and lock your game window in Target.",
+      S6TargetLocked: "Target locked. Turn hunt on, then Minimize & arm.",
+      S7ArmedTray: "Armed. Focus the game window and press Caps Lock.",
+      S8RealtimeMotorLoop: "Hunting now. Caps Lock pauses/resumes; Esc stops.",
+      S9ErrorLocked: "Stopped for safety. Unlock to return to setup.",
+    };
+    if (huntHints[snap.state]) els.huntStatus.textContent = huntHints[snap.state];
+  }
+  if (els.driverChecklist) {
+    els.driverChecklist.classList.toggle("hidden", !!snap.kernel_ready);
+  }
+  if (els.checklistDriver) {
+    els.checklistDriver.textContent = snap.kernel_ready ? "Connected" : "Disconnected";
+  }
   els.runSequenceName.textContent = snap.sequence_name || snap.sequence_id || "—";
   els.runTargetName.textContent = snap.locked_target ? exeName(snap.locked_target.exe_path) : "—";
   els.errorText.textContent = recoveryMessages[snap.last_error] || "No input is being sent. Unlock to return to setup.";
@@ -395,7 +427,7 @@ async function runCommand(cmd, args = {}, successMsg = "", button = null) {
     if (successMsg) setBanner(successMsg);
     return snap;
   } catch (err) {
-    setBanner(String(err), "error");
+    setBanner(mapCommandError(err), "error");
     return null;
   } finally {
     commandPending = false;
@@ -581,7 +613,7 @@ async function saveBtConfig() {
     setBanner("Hunt settings saved.", "ok");
     return btConfigCache;
   } catch (err) {
-    setBanner(String(err), "error");
+    setBanner(mapCommandError(err), "error");
     return null;
   }
 }
@@ -599,7 +631,7 @@ els.btnBtApprove?.addEventListener("click", async () => {
     if (els.btStatus) els.btStatus.textContent = "Approved — now choose and lock the target window.";
     setBanner("Built-in hunt behavior approved. Choose your game window in Target.", "ok");
   } catch (err) {
-    setBanner(String(err), "error");
+    setBanner(mapCommandError(err), "error");
   }
 });
 els.btnBtPrepare?.addEventListener("click", async () => {
@@ -609,7 +641,7 @@ els.btnBtPrepare?.addEventListener("click", async () => {
     if (els.btStatus) els.btStatus.textContent = msg;
     setBanner(msg, "ok");
   } catch (err) {
-    setBanner(String(err), "error");
+    setBanner(mapCommandError(err), "error");
   }
 });
 els.btnBtStart?.addEventListener("click", async () => {
@@ -621,7 +653,7 @@ els.btnBtStart?.addEventListener("click", async () => {
     const msg = await invoke("start_bt_loop");
     setBanner(msg, "ok");
   } catch (err) {
-    setBanner(String(err), "error");
+    setBanner(mapCommandError(err), "error");
   }
 });
 els.btnBtStop?.addEventListener("click", async () => {
@@ -630,8 +662,79 @@ els.btnBtStop?.addEventListener("click", async () => {
     await invoke("stop_bt_loop");
     setBanner("Hunt stopped and all held keys were released.", "info");
   } catch (err) {
-    setBanner(String(err), "error");
+    setBanner(mapCommandError(err), "error");
   }
+});
+
+
+function mapCommandError(err) {
+  const raw = String(err ?? "");
+  const low = raw.toLowerCase();
+  if (
+    low.includes("driver handle invalid") ||
+    low.includes("driver not connected") ||
+    low.includes("driverconnectfailed") ||
+    low.includes("fail-closed: arhidfilter")
+  ) {
+    return "드라이버에 연결할 수 없습니다. 관리자 권한으로 실행했는지, 설치 후 재부팅했는지 확인하세요.";
+  }
+  if (low.includes("lock the target first") || low.includes("target lock required")) {
+    return "먼저 Target 단계에서 게임 창을 잠가 주세요.";
+  }
+  if (low.includes("does not match locked target")) {
+    return "선택한 창과 잠긴 창이 다릅니다. 같은 창을 잠근 뒤 다시 시도하세요.";
+  }
+  if (low.includes("bcdedit failed")) {
+    return "Windows 설정을 바꾸지 못했습니다. 앱을 관리자 권한으로 실행 중인지 확인하세요.";
+  }
+  if (low.includes("not found:") && (low.includes("profile") || low.includes("tree") || low.includes("hunt"))) {
+    return "번들 사냥 파일이 없습니다. 앱을 다시 설치해 주세요.";
+  }
+  if (low.includes("return to setup")) {
+    return "먼저 Return to setup으로 초기화한 뒤 다시 시도하세요.";
+  }
+  return raw;
+}
+
+async function setHuntPower(on) {
+  if (!invoke) return;
+  if (!on) {
+    try {
+      await invoke("stop_bt_loop");
+      setBanner("사냥이 정지되고 무장이 해제됐습니다. 창은 잠긴 상태로 남아 있습니다.", "info");
+    } catch (err) {
+      setBanner(mapCommandError(err), "error");
+    }
+    return;
+  }
+  try {
+    await saveBtConfig();
+    const state = currentSnap?.state;
+    if (state === "S1IdleEditing") {
+      const snap = await invoke("approve_builtin_behavior", { profilePath: null, treePath: null });
+      if (snap) render(snap);
+      setBanner("내장 사냥 동작이 승인됐습니다. Target 단계에서 게임 창을 잠가 주세요.", "ok");
+      return;
+    }
+    if (state === "S5SequenceSaved") {
+      setBanner("먼저 Target 단계에서 게임 창을 잠가 주세요.", "info");
+      return;
+    }
+    const prepMsg = await invoke("prepare_bt_runner");
+    const msg = await invoke("start_bt_loop");
+    if (els.huntStatus) {
+      els.huntStatus.textContent = "사냥 루프가 켜졌습니다. Minimize & arm을 누르고, 게임 창을 클릭한 뒤 Caps Lock을 누르세요.";
+    }
+    setBanner(`${prepMsg} ${msg}`, "ok");
+  } catch (err) {
+    setBanner(mapCommandError(err), "error");
+  }
+}
+
+
+els.btnHuntPower?.addEventListener("click", () => {
+  const running = currentSnap?.state === "S8RealtimeMotorLoop";
+  setHuntPower(!running);
 });
 
 let testsigningCache = null;
@@ -641,6 +744,7 @@ async function refreshTestsigning() {
   try {
     testsigningCache = await invoke("get_testsigning_state");
     if (els.testsigningState) els.testsigningState.textContent = testsigningCache ? "On" : "Off";
+    if (els.checklistTestmode) els.checklistTestmode.textContent = testsigningCache ? "On" : "Off";
     if (els.btnTestmodeToggle) {
       els.btnTestmodeToggle.textContent = testsigningCache ? "Turn test mode off" : "Turn test mode on";
     }
@@ -661,7 +765,7 @@ els.btnTestmodeToggle?.addEventListener("click", async () => {
     setBanner(result, "ok");
     await refreshTestsigning();
   } catch (err) {
-    setBanner(String(err), "error");
+    setBanner(mapCommandError(err), "error");
   }
 });
 
