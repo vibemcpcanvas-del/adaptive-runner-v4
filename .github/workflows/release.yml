@@ -24,7 +24,7 @@ jobs:
           persist-credentials: false
 
       - name: Cache Cargo registry
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             C:\Users\runneradmin\.cargo\registry\cache
@@ -36,7 +36,7 @@ jobs:
             windows-cargo-registry-
 
       - name: Cache Cargo target
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: src-tauri/target
           key: windows-cargo-target-${{ hashFiles('src-tauri/src/**/*.rs', 'crates/**/*.rs', 'src-tauri/Cargo.toml', 'crates/**/Cargo.toml') }}-${{ github.run_id }}
@@ -44,7 +44,7 @@ jobs:
             windows-cargo-target-
 
       - name: Cache NuGet packages (WDK)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             driver/packages
@@ -54,7 +54,7 @@ jobs:
             windows-nuget-
 
       - name: Cache tauri-cli binary
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .cache/tauri-cli
           key: tauri-cli-v1-${{ github.run_id }}
